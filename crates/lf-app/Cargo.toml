@@ -94,4 +94,10 @@ assets = [
     ["../../packaging/icons/256.png", "usr/share/icons/hicolor/256x256/apps/lensflow-image-editor.png", "644"],
     ["../../packaging/icons/512.png", "usr/share/icons/hicolor/512x512/apps/lensflow-image-editor.png", "644"],
     ["../../NOTICE", "usr/share/doc/lensflow-image-editor/NOTICE", "644"],
+    # FFmpeg (LGPL) for the highlight reels, fetched into target/release by
+    # scripts/release/fetch-ffmpeg.sh first. In the app's own folder, not /usr/bin, so it never
+    # clashes with the distribution's ffmpeg; the app looks there (reel::locate).
+    ["target/release/ffmpeg", "usr/lib/lensflow-image-editor/ffmpeg", "755"],
+    ["../../packaging/ffmpeg/FFMPEG-README.txt", "usr/share/doc/lensflow-image-editor/FFMPEG-README.txt", "644"],
+    ["../../packaging/ffmpeg/COPYING.LGPLv2.1", "usr/share/doc/lensflow-image-editor/FFMPEG-COPYING.LGPLv2.1", "644"],
 ]

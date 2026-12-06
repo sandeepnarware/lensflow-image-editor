@@ -54,6 +54,12 @@ files=(
   packaging/macos/dmg-readme.txt
   packaging/linux/lensflow-image-editor.desktop
   packaging/linux/AppRun
+  packaging/ffmpeg/FFMPEG-README.txt
+  packaging/ffmpeg/COPYING.LGPLv2.1
+  scripts/release/fetch-ffmpeg.sh
+  scripts/release/mirror-ffmpeg.sh
+  scripts/release/build-appimage.sh
+  .github/workflows/build.yml
 )
 for s in $icon_sizes; do files+=("packaging/icons/$s.png"); done
 for f in "${files[@]}"; do need_file "$f"; done
@@ -75,9 +81,12 @@ for s in $icon_sizes; do
 done
 
 # Executable bits (git keeps them; a checkout on Windows does not show them on disk).
-for f in packaging/linux/AppRun scripts/release/make-icons.sh scripts/release/check-packaging.sh; do
+for f in packaging/linux/AppRun scripts/release/make-icons.sh scripts/release/check-packaging.sh \
+  scripts/release/fetch-ffmpeg.sh scripts/release/mirror-ffmpeg.sh scripts/release/build-appimage.sh; do
   mode=$(git ls-files -s -- "$f" | cut -d' ' -f1)
-  if [ "$mode" = "100755" ]; then ok "$f is executable in git"; else fail "$f is not executable in git (mode ${mode:-untracked})"; fi
+  if [ "$mode" = "100755" ]; then ok "$f is executable in git"
+  elif [ -z "$mode" ] && [ -x "$f" ]; then echo "warn: $f is not in git yet; executable on disk (add it with its mode)"
+  else fail "$f is not executable in git (mode ${mode:-untracked})"; fi
 done
 
 # 2. Every file the packaging sources reference.
@@ -105,6 +114,8 @@ need_text "$wxs" 'Version="$(var.Version)"' "WiX product version from -d Version
 need_text "$wxs" 'Scope="perMachine"' "WiX per-machine install"
 need_text "$wxs" 'StandardDirectory Id="ProgramFiles64Folder"' "WiX installs under Program Files"
 need_text "$wxs" 'Name="lensflow-ImageEditor"' "WiX install folder name"
+need_text "$wxs" 'Source="$(var.BinDir)\ffmpeg.exe"' "WiX ships FFmpeg beside the exe"
+need_text "$wxs" 'FFMPEG-README.txt' "WiX ships FFmpeg's source offer"
 if [ -f "$wxs" ] && grep -qE '<CustomAction|AppDataFolder|LocalAppDataFolder|PersonalFolder|HKCU|HKEY_CURRENT_USER' "$wxs"; then
   fail "$wxs has a custom action or writes under the user's profile"
 else
@@ -127,6 +138,30 @@ need_text "$desktop" 'Categories=Graphics;Photography;' "desktop entry categorie
 need_text packaging/linux/AppRun 'LD_LIBRARY_PATH' "AppRun sets LD_LIBRARY_PATH"
 need_text crates/lf-app/Cargo.toml 'depends = "$auto, libvulkan1"' ".deb depends"
 need_text crates/lf-app/Cargo.toml '"usr/share/doc/lensflow-image-editor/NOTICE"' ".deb installs NOTICE"
+need_text crates/lf-app/Cargo.toml '"usr/lib/lensflow-image-editor/ffmpeg"' ".deb installs FFmpeg in the app's folder"
+need_text crates/lf-app/Cargo.toml 'FFMPEG-README.txt' ".deb installs FFmpeg's source offer"
+need_text packaging/ffmpeg/FFMPEG-README.txt 'ffmpeg-8.1.4.tar.xz' "FFmpeg source offer names the source"
+
+# The release build (.github/workflows/build.yml) and the AppImage it makes.
+appimage=scripts/release/build-appimage.sh
+build=.github/workflows/build.yml
+for f in scripts/release/*.sh scripts/*.sh; do
+  if bash -n "$f" 2>/dev/null; then ok "$f parses (bash -n)"; else fail "$f does not parse (bash -n)"; fi
+done
+need_text "$appimage" 'install -m 755 "$ffmpeg_dir/ffmpeg" "$appdir/usr/bin/ffmpeg"' "AppImage ships FFmpeg in usr/bin beside the binary (reel.rs looks there)"
+need_text "$appimage" 'install -m 755 packaging/linux/AppRun "$appdir/AppRun"' "AppImage uses packaging/linux/AppRun"
+need_text "$appimage" 'packaging/ffmpeg/FFMPEG-README.txt' "AppImage ships FFmpeg's source offer"
+need_text "$appimage" 'packaging/ffmpeg/COPYING.LGPLv2.1' "AppImage ships the LGPL text"
+need_text "$appimage" '--runtime-file "$runtime"' "AppImage uses the pinned runtime, not the moving one"
+pins=$(grep -cE '(tool|runtime)_sha="[0-9a-f]{64}"' "$appimage" 2>/dev/null || true)
+if [ "${pins:-0}" -ge 4 ]; then ok "appimagetool and runtime are pinned by SHA-256"; else fail "$appimage: appimagetool/runtime pins missing ($pins of 4)"; fi
+need_text "$build" 'scripts/release/fetch-ffmpeg.sh windows-${{ matrix.arch }} "$BIN_DIR"' "build.yml fetches FFmpeg into BinDir before the MSI"
+need_text "$build" 'scripts/release/fetch-ffmpeg.sh ${{ matrix.ffmpeg }} target/release' "build.yml fetches FFmpeg before the .deb"
+need_text "$build" 'wix build packaging/windows/main.wxs' "build.yml builds the MSI"
+need_text "$build" 'cargo deb -p lf-app --no-build' "build.yml builds the .deb"
+need_text "$build" 'scripts/release/build-appimage.sh' "build.yml builds the AppImage"
+need_text "$build" 'scripts/release/check-packaging.sh' "build.yml runs check-packaging.sh"
+need_text "$build" 'gh release create "$TAG" dist/* --draft' "build.yml attaches to a draft release"
 
 # 4. Tools.
 if have_tool xmllint libxml2-utils; then

@@ -2,12 +2,14 @@
 <!--
   lensflow-ImageEditor MSI (WiX Toolset v4).
 
+  bash scripts/release/fetch-ffmpeg.sh windows-x64 <BinDir>
   wix build packaging/windows/main.wxs -arch x64 -ext WixToolset.UI.wixext
-    -d Version=<x.y.z> -d BinDir=<folder holding lensflow-image-editor.exe>
+    -d Version=<x.y.z> -d BinDir=<folder holding lensflow-image-editor.exe and ffmpeg.exe>
     -o lensflow-ImageEditor-<x.y.z>-windows-x64.msi
 
   Per-machine install to Program Files\lensflow-ImageEditor: the program, its NOTICE and a
-  Start-menu shortcut. No custom actions; nothing is written under the user's profile, so
+  Start-menu shortcut, and beside them FFmpeg (the pinned LGPL build fetch-ffmpeg.sh checks,
+  run as a separate program for the highlight reels) with its licence and source offer. No custom actions; nothing is written under the user's profile, so
   the photographer's config, data, cache and catalogues (see docs/app.md) are untouched by
   an upgrade or an uninstall.
 
@@ -59,6 +61,12 @@
       </Component>
       <Component Id="Notice" Directory="INSTALLFOLDER" Bitness="always64">
         <File Id="NoticeFile" Source="$(sys.SOURCEFILEDIR)..\..\NOTICE" Name="NOTICE.txt" KeyPath="yes" />
+      </Component>
+      <!-- FFmpeg (LGPL-2.1-or-later), beside the exe where the app looks first. -->
+      <Component Id="Ffmpeg" Directory="INSTALLFOLDER" Bitness="always64">
+        <File Id="FfmpegExe" Source="$(var.BinDir)\ffmpeg.exe" KeyPath="yes" />
+        <File Id="FfmpegReadme" Source="$(sys.SOURCEFILEDIR)..\ffmpeg\FFMPEG-README.txt" Name="FFMPEG-README.txt" />
+        <File Id="FfmpegLicence" Source="$(sys.SOURCEFILEDIR)..\ffmpeg\COPYING.LGPLv2.1" Name="FFMPEG-COPYING.LGPLv2.1.txt" />
       </Component>
     </Feature>
   </Package>

@@ -96,6 +96,9 @@ pub struct AiGate {
     pub remaining: Option<u64>,
     /// None left this month.
     pub used_up: bool,
+    /// The studio's AI credits (paise), on a server that counts AI in credits: the cost
+    /// line then speaks of credits.
+    pub balance_paise: Option<i64>,
 }
 
 impl AiGate {
@@ -107,7 +110,8 @@ impl AiGate {
         AiGate {
             allowed: steps::ai_usable(d),
             remaining,
-            used_up: d.ai_allowed() && remaining == Some(0),
+            used_up: d.ai_allowed() && (remaining == Some(0) || steps::no_credits(d)),
+            balance_paise: d.balance_paise(),
         }
     }
 }
@@ -627,10 +631,16 @@ impl MatchDialog {
         if gate.allowed {
             ui.label(RichText::new(SENT).color(theme::MUTED));
             let n = if self.review { 2 } else { 1 };
-            ui.label(RichText::new(steps::cost_line(n, gate.remaining)).strong());
+            let cost = match gate.balance_paise {
+                Some(balance) => steps::credits_line(n, balance),
+                None => steps::cost_line(n, gate.remaining),
+            };
+            ui.label(RichText::new(cost).strong());
             ui.checkbox(&mut self.review, REVIEW);
         } else {
-            let off = if gate.used_up {
+            let off = if gate.used_up && gate.balance_paise.is_some_and(|b| b <= 0) {
+                steps::NO_CREDITS
+            } else if gate.used_up {
                 steps::USED_UP
             } else {
                 steps::AI_OFF
@@ -1153,6 +1163,7 @@ mod tests {
                 allowed: true,
                 remaining: Some(5),
                 used_up: false,
+                balance_paise: None,
             },
             last: None,
         };
@@ -1192,6 +1203,7 @@ mod tests {
             allowed: false,
             remaining: Some(0),
             used_up: true,
+            balance_paise: None,
         };
         h.run();
         h.get_by_label(steps::USED_UP);
@@ -1244,6 +1256,7 @@ mod tests {
             allowed: true,
             remaining: Some(3),
             used_up: false,
+            balance_paise: None,
         };
         dialog.review = false;
         let (ai, _) = link(&server, allowed(), allowed());
@@ -1267,6 +1280,7 @@ mod tests {
                 allowed: true,
                 remaining: Some(7),
                 used_up: false,
+                balance_paise: Some(25_000),
             }
         );
         // None left: AI is off, with the used-up copy (the web's `aiUsable`).
@@ -1274,7 +1288,22 @@ mod tests {
         let gate = AiGate::from(Some(&Decision::Allow(e.clone())));
         assert!(!gate.allowed && gate.used_up);
         e.ai.remaining = None;
-        assert_eq!(AiGate::from(Some(&Decision::Allow(e))).remaining, None);
+        assert_eq!(
+            AiGate::from(Some(&Decision::Allow(e.clone()))).remaining,
+            None
+        );
+        // No credits left on a server with credits: off, with its own copy.
+        e.ai.balance_paise = Some(0);
+        let gate = AiGate::from(Some(&Decision::Allow(e.clone())));
+        assert!(!gate.allowed && gate.used_up);
+        assert_eq!(
+            steps::lock_copy(&Decision::Allow(e)),
+            steps::NO_CREDITS.to_owned()
+        );
+        assert_eq!(
+            steps::credits_line(2, 12_550),
+            "Uses AI credits: 2 AI steps, charged to your studio's balance (125.5 credits left; one more step if the AI has to be asked again)."
+        );
         let ro = Entitlement::example(Standing::ReadOnly, true);
         assert!(!AiGate::from(Some(&Decision::Allow(ro))).allowed);
         assert_eq!(

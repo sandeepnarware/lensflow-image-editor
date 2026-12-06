@@ -545,6 +545,13 @@ impl eframe::App for App {
                     .is_some_and(lf_account::entitlement::Decision::local_ai_allowed),
             );
             lib.set_gallery_link(self.flow.gallery_link());
+            lib.set_cloud(
+                self.flow.cloud_link(self.prefs.cloud_ai_off),
+                self.flow.ai_balance(),
+            );
+            if lib.take_cloud_refresh() {
+                self.flow.refresh_now(&self.jobs, "showing the AI credits");
+            }
             if let Some(shown) = lib.take_match_run() {
                 lib.start_match(self.flow.ai_link(&self.jobs), shown, &self.jobs);
             }

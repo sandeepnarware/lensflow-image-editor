@@ -39,6 +39,23 @@ pub const ROUNDS: usize = 4;
 /// The JPEG quality the web sends (0.85).
 pub const JPEG_QUALITY: f64 = 0.85;
 
+/// No AI credits left (a server with credits).
+pub const NO_CREDITS: &str = "Your studio has no AI credits left: the grade is fitted from measurements only. Buy credits to let AI read the look.";
+
+/// The cost shown before anything is sent, on a server with AI credits: `n` AI steps charged
+/// to the studio's balance (`balance_paise`).
+pub fn credits_line(n: u32, balance_paise: i64) -> String {
+    let steps = if n == 1 {
+        "1 AI step".to_owned()
+    } else {
+        format!("{n} AI steps")
+    };
+    format!(
+        "Uses AI credits: {steps}, charged to your studio's balance ({} left; one more step if the AI has to be asked again).",
+        lf_account::ai_cloud::credits(balance_paise)
+    )
+}
+
 pub fn fitting(round: usize) -> String {
     format!("Fitting the grade (round {round} of {ROUNDS})…")
 }
@@ -60,6 +77,8 @@ pub fn lock_copy(decision: &Decision) -> String {
         Decision::Allow(e) | Decision::AllowStale(e, _) => {
             if e.standing != Standing::Active {
                 READ_ONLY.to_owned()
+            } else if decision.ai_allowed() && no_credits(decision) {
+                NO_CREDITS.to_owned()
             } else if decision.ai_allowed() && used_up(decision) {
                 USED_UP.to_owned()
             } else {
@@ -78,7 +97,12 @@ pub fn remaining(decision: &Decision) -> Option<u64> {
 }
 
 fn used_up(decision: &Decision) -> bool {
-    remaining(decision) == Some(0)
+    remaining(decision) == Some(0) || no_credits(decision)
+}
+
+/// The server counts AI in credits and the studio has none left.
+pub fn no_credits(decision: &Decision) -> bool {
+    decision.balance_paise().is_some_and(|b| b <= 0)
 }
 
 /// AI may be asked under `decision`: allowed, with requests left (the web's `aiUsable`).
@@ -88,7 +112,9 @@ pub fn ai_usable(decision: &Decision) -> bool {
 
 /// Why the fit runs from measurements alone under `decision`.
 fn off_note(decision: &Decision) -> &'static str {
-    if decision.ai_allowed() && used_up(decision) {
+    if decision.ai_allowed() && no_credits(decision) {
+        NO_CREDITS
+    } else if decision.ai_allowed() && used_up(decision) {
         USED_UP
     } else {
         AI_OFF
@@ -244,6 +270,9 @@ fn ask(
 fn unavailable(e: &AccountError, what: &str) -> String {
     if let AccountError::PlanLimit(_) = e {
         return PLAN_LIMIT.to_owned();
+    }
+    if let AccountError::AiCredits { .. } = e {
+        return NO_CREDITS.to_owned();
     }
     log::warn!("match: the AI could not {what}: {e}");
     format!("AI unavailable ({e}); matched by measurement only.")

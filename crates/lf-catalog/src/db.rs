@@ -306,6 +306,33 @@ CREATE TABLE tag_scans (
     mtime INTEGER NOT NULL
 );
 "#,
+    // Cloud AI jobs (`crate::cloud_jobs`): one row per photo of a batch, so a batch resumes
+    // after a quit or a crash (a job already sent is polled, never sent again), with its
+    // idempotency key, the server's job id, the credits held and charged, and the new file.
+    r#"
+CREATE TABLE cloud_jobs (
+    id INTEGER PRIMARY KEY,
+    batch TEXT NOT NULL,
+    photo_id INTEGER REFERENCES photos(id) ON DELETE CASCADE,
+    tool TEXT NOT NULL,
+    params TEXT NOT NULL,
+    params_hash TEXT NOT NULL,
+    attempt INTEGER NOT NULL DEFAULT 1,
+    idempotency_key TEXT NOT NULL,
+    server_id TEXT,
+    status TEXT NOT NULL,
+    held_paise INTEGER NOT NULL DEFAULT 0,
+    charged_paise INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    output_path TEXT,
+    mask BLOB,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX cloud_jobs_batch ON cloud_jobs(batch);
+CREATE INDEX cloud_jobs_status ON cloud_jobs(status);
+CREATE INDEX cloud_jobs_key ON cloud_jobs(idempotency_key);
+"#,
 ];
 
 pub struct Catalog {

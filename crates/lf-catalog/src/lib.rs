@@ -3,6 +3,7 @@
 
 pub mod albums;
 pub mod auto_import;
+pub mod cloud_jobs;
 pub mod colour;
 pub mod containers;
 pub mod cull;

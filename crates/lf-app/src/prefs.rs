@@ -105,6 +105,10 @@ pub struct Prefs {
     pub meta_presets: Vec<MetaPreset>,
     /// Keys the user chose (Help → Keyboard shortcuts), over the default map.
     pub shortcuts: Vec<crate::shortcuts::KeyOverride>,
+    /// Cloud AI turned off for the whole app (Preferences): only the tools on this computer.
+    pub cloud_ai_off: bool,
+    /// The one-time cloud AI privacy notice has been read and accepted.
+    pub cloud_privacy_seen: bool,
 }
 
 /// A metadata preset (an empty field is left alone when applied).
@@ -143,6 +147,8 @@ impl Default for Prefs {
             shortcuts: Vec::new(),
             develop_quality: DevelopQuality::default(),
             proof_profile: None,
+            cloud_ai_off: false,
+            cloud_privacy_seen: false,
         }
     }
 }
@@ -234,6 +240,8 @@ mod tests {
                 folder: PathBuf::from("D:/Photos/shoot"),
             }),
             proof_profile: Some(PathBuf::from("C:/Profiles/lab-lustre.icc")),
+            cloud_ai_off: true,
+            cloud_privacy_seen: true,
         };
         prefs.save(&config).unwrap();
         assert_eq!(Prefs::load(&config), prefs);

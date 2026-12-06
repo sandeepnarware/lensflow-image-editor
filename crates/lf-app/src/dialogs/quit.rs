@@ -13,6 +13,7 @@ pub const INGEST_RUNNING: &str = "Photos are still being copied from a card. Qui
 pub const BATCH_RUNNING: &str = "Photos are still being updated. Quit anyway?";
 pub const AI_RUNNING: &str =
     "An AI tool is still working. Quit anyway? It stops, and makes nothing more.";
+pub const CLOUD_RUNNING: &str = "Cloud AI is still working. Quit anyway? Nothing more is sent; jobs already started are charged and collected when you resume.";
 /// What quitting does to it.
 pub const STOPS: &str = "It stops after the current photo.";
 pub const QUIT: &str = "Quit";

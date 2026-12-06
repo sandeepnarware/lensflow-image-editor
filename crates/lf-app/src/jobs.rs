@@ -244,6 +244,13 @@ pub enum Msg {
         id: i64,
         result: Result<lf_ai::Gray, String>,
     },
+    /// The painting dialog's "Click an object": the object found in photo `id` (the mask's
+    /// size) with the picture's encoding for the next click; `erase` takes it away.
+    ObjectSelected {
+        id: i64,
+        erase: bool,
+        result: Result<(std::sync::Arc<lf_ai::objects::Embedding>, lf_ai::Gray), String>,
+    },
     /// Auto-sync made a change on other photos (`root`: the catalogue): which, and which failed.
     Synced {
         root: PathBuf,
@@ -321,6 +328,25 @@ pub enum Msg {
     AiProgress(crate::ai_job::Step),
     /// An AI tool finished: what it made, or why it stopped.
     AiDone(Result<crate::ai_job::Report, String>),
+    /// Cloud AI's tools, for the dialog `dialog`.
+    CloudTools {
+        dialog: u64,
+        result: Result<lf_account::ai_cloud::Tools, String>,
+    },
+    /// A cloud AI price, for the dialog `dialog`.
+    CloudQuoted {
+        dialog: u64,
+        result: Result<lf_account::ai_cloud::Quote, lf_account::AccountError>,
+    },
+    /// A cloud AI batch moved on.
+    CloudProgress(crate::cloud_job::Progress),
+    /// A cloud AI batch finished or stopped.
+    CloudDone(Result<crate::cloud_job::Report, String>),
+    /// Cloud AI batches a quit or crash left unfinished in the catalogue at `root`.
+    CloudUnfinished {
+        root: PathBuf,
+        result: Result<Vec<(String, lf_catalog::cloud_jobs::BatchTotals)>, String>,
+    },
     /// A photo for Compare was rendered (or not), for the comparison `generation`.
     CompareRendered {
         generation: u64,
@@ -894,6 +920,7 @@ pub(crate) mod owners {
             | Msg::LrExampleFitted { .. }
             | Msg::Synced { .. }
             | Msg::PeopleSelected { .. }
+            | Msg::ObjectSelected { .. }
             | Msg::WiresSelected { .. }
             | Msg::SlideRendered { .. }
             | Msg::ReferenceRendered { .. }
@@ -913,6 +940,11 @@ pub(crate) mod owners {
             | Msg::LensProfile { .. }
             | Msg::PlacesRead { .. }
             | Msg::AiDone(..)
+            | Msg::CloudTools { .. }
+            | Msg::CloudQuoted { .. }
+            | Msg::CloudProgress(..)
+            | Msg::CloudDone(..)
+            | Msg::CloudUnfinished { .. }
             | Msg::Stacked { .. }
             | Msg::AutoImported { .. }
             | Msg::Geotagged { .. }
@@ -1071,6 +1103,11 @@ pub(crate) mod owners {
                 id: 1,
                 result: Err("no".into()),
             },
+            Msg::ObjectSelected {
+                id: 1,
+                erase: false,
+                result: Err("no".into()),
+            },
             Msg::SlideRendered {
                 generation: 1,
                 id: 1,
@@ -1093,6 +1130,20 @@ pub(crate) mod owners {
             Msg::MergeDone(Err("no".into())),
             Msg::AiProgress(crate::ai_job::Step::Download { done: 1, total: 2 }),
             Msg::AiDone(Err("no".into())),
+            Msg::CloudTools {
+                dialog: 0,
+                result: Err("no".into()),
+            },
+            Msg::CloudQuoted {
+                dialog: 0,
+                result: Err(lf_account::AccountError::AiDailyCap("no".into())),
+            },
+            Msg::CloudProgress(crate::cloud_job::Progress::default()),
+            Msg::CloudDone(Err("no".into())),
+            Msg::CloudUnfinished {
+                root: dir.join("elsewhere"),
+                result: Ok(Vec::new()),
+            },
             Msg::Stacked {
                 root: dir.join("elsewhere"),
                 auto: true,

@@ -22,7 +22,7 @@ and 2d tasks 1–2 are built; packaging tasks 3–5 are in flight.
 | `lf-merge` | CPU merging: exposure fusion (Mertens, with ghost removal), focus stacking through Laplacian pyramids, median-threshold-bitmap alignment; panoramas (`panorama.rs`: cylinder fit, NCC registration, gain and feather blending; `stitch_rows_uncropped` for Fill edges), high resolution (`superres.rs`: sub-pixel shifts, Gaussian gather at 2×). No GPU, no catalogue. | `src/lib.rs` |
 | `lf-ai` | Local AI through ONNX Runtime (loaded at run time, never linked): pinned downloads (`assets.rs`), tiles, denoise and upscale (`restore.rs`), subject and sky masks (`segment.rs`), removal (`inpaint.rs`), faces and skin retouch (`faces.rs`), telling people apart (`identity.rs`), keywords (`keywords.rs`, CLIP + `data/keywords.{txt,f16}`), click-to-mask (`objects.rs`, MobileSAM), eyes/irises/lips/teeth (`features.rs`, Face Mesh V2), depth and lens blur (`depth.rs`, `lens_blur.rs`), wires against the sky (`wires.rs`, by shape: a black-hat in the sky mask, long thin pieces kept). | `src/lib.rs`, `src/assets.rs` |
 | `lf-account` | Blocking reqwest/rustls LensFlow client: sign-in + 2FA, token store, entitlement gate/offline grace, desktop grade, presets sync, download link. | `src/client.rs`, `src/entitlement.rs` |
-| `lf-catalog` | SQLite catalogue (bundled, WAL, schema v13), sidecars, edit history (cap 50), versions, import, thumbnails, export, presets. Never touches pixels directly. | `src/db.rs`, `src/edits.rs`, `src/export.rs` |
+| `lf-catalog` | SQLite catalogue (bundled, WAL, schema v14), sidecars, edit history (cap 50), versions, import, thumbnails, export, presets. Never touches pixels directly. | `src/db.rs`, `src/edits.rs`, `src/export.rs` |
 | `lf-fixtures` | Loads `tests/fixtures` goldens and applies the parity thresholds. | `src/lib.rs` |
 | `lf-app` | The `lensflow-image-editor` binary: eframe/egui-wgpu window, lanes, session, Develop/Library UI, dialogs, the console's `grade` (`grade_cli.rs`, before any window), release plumbing. | `src/main.rs` → `src/app.rs` |
 
@@ -41,6 +41,8 @@ cargo run --release -p lf-app -- grade   # grade a folder to match a reference
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace                   # includes the 228-render parity suite
+bash scripts/release/check-packaging.sh  # packaging inputs, build.yml and the AppImage script
+bash scripts/release/build-appimage.sh   # dist/lensflow-ImageEditor-<v>-linux-<arch>.AppImage
 ```
 
 - Toolchain: stable, pinned by `rust-toolchain.toml`; edition 2024; resolver 3.
@@ -159,10 +161,29 @@ cargo test --workspace                   # includes the 228-render parity suite
   `ai_keywords`, `tag_scans`; never in sidecars or XMP), `PhotoRow::ai_keywords` (searched),
   `AiTool::FindKeywords`, `Action::FindKeywords`, the Metadata panel's "Suggested by AI".
   Object masks: `lf_ai::objects` (MobileSAM encoder + multi-mask decoder), `AiTool::ObjectMask { u, v }`,
-  the Masks tool's "Select object" (`MaskTool::{picking_object, object_request}`, click mapped by `SpotMap::uv`).
+  the Masks tool's "Select object" (`MaskTool::{picking_object, object_request}`, click mapped by `SpotMap::uv`);
+  `objects::{embed, decode, Embedding}` split encoder and decoder so the painting dialog's "Click an object"
+  (`RemoveDialog::{clicking, click, object_found}`, `Msg::ObjectSelected`) encodes the picture once.
   Face-part masks: `Target::{Eyes, Irises, Lips, Teeth}` (`Target::face_part`) go to `lf_ai::features`
   (YuNet face → rotated 256 px ROI → MediaPipe's 478 landmarks → filled outlines). The models test
   `a_faces_eyes_are_above_its_lips` needs `LF_AI_FACE_PHOTO` (a real face; the fixtures have none).
+  Cloud AI (credits, through the LensFlow server only): `lf_account::ai_cloud` (tools, quote, multipart
+  submit, poll, unauthenticated signed download, `idempotency_key`; typed `AccountError::{AiCredits,
+  AiDailyCap, AiUnavailable, AiDisabled, AiRejected, ResultExpired}`), `Decision::cloud_ai_allowed` (active,
+  checked < 4 h), `lf_catalog::cloud_jobs` (schema v14, resumable batches: submitted jobs are polled, never
+  resent), `lf_ai::composite` (crop + 15 % margin, longest side 2048, feathered composite that leaves pixels
+  outside the mask bit-identical, expand canvas, seam-blended upscale tiles), `cloud_job.rs` (Long lane, 3 in
+  flight, pause/stop, retry with a new key, `<stem>_ai-<tool>.tif` beside the original), `reel.rs` (FFmpeg
+  subprocess: beats, cuts, subtitles (a text track when FFmpeg lacks libass), MP4; `reel::candidates` the
+  lookup order; `lf_ai::assets::ffmpeg` pins LGPL builds, `Asset::mirror` tried before `url`, mirror
+  `FFMPEG_MIRROR` = this repo's release `ffmpeg-8.1.4`; the AppImage's `usr/bin/ffmpeg` is found beside the
+  binary or through `$APPDIR`; `scripts/release/{fetch,mirror}-ffmpeg.sh`,
+  `.github/workflows/ffmpeg.yml` (macOS LGPL build, mirror upload, weekly check), `packaging/ffmpeg/`
+  (source offer + LGPL text, shipped by `main.wxs` and the .deb), `docs/release.md`; macOS has no pin yet),
+  `dialogs/cloud_ai.rs`, `library/cloud_ui.rs`, `Action::Cloud*` and `Action::HighlightReel` (AI → Cloud
+  (credits)); prefs `cloud_ai_off`, `cloud_privacy_seen`. Crop tool "Extend canvas (AI)" (`CropTool::extend`,
+  `crop::{extend_drag, margins}`) → "Fill with AI" → `Develop::take_expand_request` → `CloudDialog::drawn_canvas`,
+  `Request::canvas`, `composite::expand_canvas_by`.
   AI masks: `Shape::Image` (RLE + base64 coverage; subject, sky, people, face/body skin, hair, clothes via `lf_ai::segment::Target`) in `lf_settings::masks`, drawn into the brush layers; `ai_job::mask`.
   LUT looks: `lf_settings::lut` (`.cube` parser, `desktop.lut`), `lf_pipeline::lut` (process-wide
   registry, 3D texture at bindings 15–16, `lut_amount` uniform), `luts.rs` (`.lensflow/luts/`).
@@ -224,9 +245,18 @@ cargo test --workspace                   # includes the 228-render parity suite
 - Part 2d plan: `docs/plans/2026-10-26-packaging-and-release.md`; progress ledger in
   `.superpowers/sdd/2026-10-26-packaging-and-release/progress.md`.
 - Merged: Task 1 app release plumbing (PR #59), Task 2 packaging inputs (PR #58).
-- In flight: Task 3 `.github/workflows/build.yml` + release scripts. Not yet present:
-  `build.yml`, `scripts/release/{set-version,check-runtime-libs,smoke}.*`, `docs/release.md`.
-- Tasks 4 (publish job) and 5 (runbook) pending; CI today is `.github/workflows/ci.yml`.
+- Task 3, release build: `.github/workflows/build.yml` (tag `v<version>` = the workspace version,
+  or by hand): tests (parity suite skipped by name; `ci.yml` runs it), Windows x64/arm64 MSI (WiX
+  4.0.6, FFmpeg fetched into BinDir, smoke from `msiexec /a`, optional signing with
+  `WINDOWS_CERT_PFX_BASE64`/`WINDOWS_CERT_PASSWORD`), Linux x86_64/aarch64 .deb (cargo-deb 3.8.0)
+  + AppImage (`scripts/release/build-appimage.sh`: AppDir with `usr/bin/ffmpeg` beside the binary,
+  `libvulkan.so.1`, licences; appimagetool 1.9.1 + runtime 20251108 pinned by SHA-256; smoke
+  `--version`), all attached to a draft GitHub release with `GITHUB_TOKEN`. arm64 legs may fail
+  without blocking. No macOS job yet (commented stub: no .app/DMG assembly, no FFmpeg pin). Not
+  present: `scripts/release/{set-version,check-runtime-libs}.*` (the version is checked, not
+  written). Runbook: `docs/release.md`.
+- Tasks 4 (publish to Azure/lensflow.in) and 5 (owner runbook) pending; CI is
+  `.github/workflows/ci.yml`, plus `ffmpeg.yml` (FFmpeg mirror and macOS build) and `build.yml`.
 - `.superpowers/` holds SDD briefs/reports/diffs; it is process documentation, not app code.
 - `target/`, `tests/raw-samples/files/` are git-ignored.
 

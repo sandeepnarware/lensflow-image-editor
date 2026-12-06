@@ -806,6 +806,18 @@ from each corner (square in the photo, so the frame's aspect is taken into accou
 quarter arcs through squares cut in turn. `paint_crop` draws it at alpha 70, 130 while
 dragging.
 
+The crop panel's "Extend canvas (AI)" (`CropTool::extend`) holds the crop still and draws a
+second, violet frame around it whose eight handles drag out past the photo (each side at most
+`lf_ai::composite::MAX_MARGIN`, the crop's own size, beyond it, and never into it); the area
+outside the photo is tinted (`paint_extend`). It is never stored in the settings (a crop cannot
+leave the photo). "Fill with AI (credits)" (enabled when cloud AI is, `Develop::set_cloud_ai`)
+applies the crop, leaves the tool and hands the margins (left, top, right, bottom as shares of
+the cropped photo's width and height, `Develop::take_expand_request`) to the library, which
+opens Generative expand with "As drawn in Crop" chosen (`CloudDialog::drawn_canvas`); the
+shape presets stay beside it. The job grows the rendered photo by those margins
+(`Request::canvas`, `composite::expand_canvas_by`) and puts the photo's own pixels back
+exactly, as for a preset shape.
+
 Side by side (`Y`, `Action::SideBySide`, `Develop::side_by_side`) splits the preview area
 (`reference::split`): the right half is the ordinary preview (the rect every tool, zoom and pan
 use); the left half is a second canvas (`preview_before`, its own `Preview`) drawn with
@@ -1069,6 +1081,14 @@ diagonal at least 8 % of the long edge) and thin (pixels per unit length at most
 birds and clouds' edges go, wires stay. A branch against the sky can be kept too; it is rubbed
 out before Remove.
 
+"Click an object" (a toggle in the same dialog, for Remove and for cloud AI's "Use this area")
+makes a click select the object under it with MobileSAM (`lf_ai::objects`, the model Develop's
+Select object mask uses): a click adds it (widened by 0.4 %), Shift- or Alt-click rubs it out,
+and dragging still paints. The first click runs the image encoder on the dialog's picture
+(`objects::embed`) and the decoder for the point (`objects::decode`) on the `Long` lane;
+`Msg::ObjectSelected` brings back the mask and the picture's encoding, which every later
+click sends along, so only the quick decoder runs again. One click is worked at a time.
+
 Depth masks (Masks → Foreground, Background) are `Target`s sent to `lf_ai::depth::mask`: the
 depth map at the mask's size, split where Otsu's threshold best separates near from far (the
 middle of the best-scoring run, so an empty gap splits in its centre), with a soft edge 0.08
@@ -1086,6 +1106,54 @@ mouth's opening; teeth are the opening weighted by how light and colourless each
 them (`LF_AI_DOWNLOAD=1` fetches them there); otherwise those tests return at once. Run them
 with `--test-threads=1` (parallel tests would download into one folder at once). The face-part
 test also needs `LF_AI_FACE_PHOTO`: a PNG of a real face.
+
+### Cloud AI (credits)
+
+The AI tab's **Cloud (credits)** group runs tools on LensFlow's servers: Prompt edit, Generative
+fill, Replace background, Generative expand, Upscale for print, Creative from photos, Photo to
+clip (and the video tools) and Highlight reel. The app never holds a Cloudflare key: every call
+goes to the LensFlow server (`lf_account::ai_cloud`, paths relative to the API base: `ai/tools`,
+`ai/quote`, `ai/jobs`, `ai/jobs/{id}`), which holds the studio's credits (1 credit = ₹1 = 100
+paise; shown with up to 2 decimals). Cloud AI needs the studio in good standing with a check
+younger than 4 hours (`Decision::cloud_ai_allowed`); Preferences → "Turn off cloud AI" hides it
+(`Prefs::cloud_ai_off`). The status bar shows "AI credits: N".
+
+The dialog (`dialogs/cloud_ai.rs`) lists the server's tools (ones it marks unavailable show
+greyed, "Not available yet"), a prompt, a model, the area to change (painted with Remove
+objects' brush, with its Select people and Select wires, or found by the local subject, sky,
+people and background masks), and each tool's own choices. It always shows the server's price
+and the balance after before Run, asks to confirm above 100 credits, and offers **Buy credits**
+(`{server}/settings/subscription#ai-credits`) when the balance is short. The first run shows a
+one-time notice (`Prefs::cloud_privacy_seen`): only the rendered part being changed is sent,
+never the RAW.
+
+A run (`cloud_job.rs`, `Long` lane) records a batch in the catalogue first (`lf_catalog::
+cloud_jobs`, schema v14: one row per photo with its parameters, idempotency key, server job id,
+status and credits), then works three jobs at a time with pause and stop. Masked tools send a
+crop around the mask with a 15 % margin, at full resolution up to 2048 on the long side
+(`lf_ai::composite`), and blend the answer back through a feathered mask, so pixels outside the
+mask stay exactly as rendered. Expand grows the canvas to the chosen shape and keeps the photo's
+own pixels; upscale sends 2048 tiles overlapping by 64 and blends the seams. Results are written
+as new files beside the original (`<stem>_ai-<tool>.tif`, a cutout as `.png`, clips as `.mp4`)
+and catalogued by rescanning the folder; the source is never touched. A job lost to the network
+is sent again with the same key and the server answers with the first job, so it is charged
+once; "Retry failed" uses the next attempt's key. A quit or crash leaves the batch in the
+table: when the catalogue next opens the dialog offers to resume it (submitted jobs are polled,
+not resent) or forget it. Running out of credits, the daily cap, the service switched off or a
+lost sign-in stop the batch and keep its remaining photos queued.
+
+Highlight reel: a clip is made from each selected photo, FFmpeg (`reel.rs`, run as a separate
+program) finds the music's beats, cuts the clips on whole beats, optionally burns in subtitles
+(or, with an FFmpeg without libass, such as the macOS build, adds them as an MP4 text track and
+says so)
+(the reel's part of the music is cut locally and sent to the subtitles tool) and writes
+`<stem>_ai-reel.mp4` beside the first photo. FFmpeg is looked for beside the app (the Windows
+and Linux installers ship it there; the .deb in `/usr/lib/lensflow-image-editor`), then in the
+AI folder (a pinned LGPL build, `lf_ai::assets::ffmpeg`, downloaded on first use from
+LensFlow's mirror, then BtbN's release, both checked against the same SHA-256), then on macOS in
+`/opt/homebrew/bin` and `/usr/local/bin`, then on the PATH. macOS has no pinned build yet, so
+there the message asks the user to install FFmpeg. The subtitles tool takes a video's sound out
+locally the same way. Packaging, the mirror and the macOS build: `docs/release.md`.
 
 ### Import from a card
 

@@ -141,6 +141,10 @@ pub struct Develop {
     spots_view: bool,
     /// The AI tools may be used (the library passes the gate's answer).
     local_ai: bool,
+    /// Cloud AI may be used (the library passes whether it has a cloud client).
+    cloud_ai: bool,
+    /// The crop tool's "Fill with AI": the margins Generative expand grows the photo by.
+    expand_asked: Option<[f64; 4]>,
     /// View → Info: the file's facts over the preview.
     info_overlay: bool,
     /// Lens blur's "Find depth (AI)" was clicked (the library runs it).
@@ -218,6 +222,8 @@ impl Develop {
             peaking: false,
             spots_view: false,
             local_ai: false,
+            cloud_ai: false,
+            expand_asked: None,
             adaptive: extras::AdaptiveQueue::default(),
             info_overlay: false,
             depth_asked: false,
@@ -620,6 +626,18 @@ impl Develop {
     /// Whether the AI buttons may be used.
     pub fn set_local_ai(&mut self, allowed: bool) {
         self.local_ai = allowed;
+    }
+
+    /// Whether cloud AI may be used (the crop tool's "Fill with AI").
+    pub fn set_cloud_ai(&mut self, allowed: bool) {
+        self.cloud_ai = allowed;
+    }
+
+    /// The crop tool's "Fill with AI" was pressed since the last call (the crop applied): the
+    /// margins (left, top, right, bottom; shares of the cropped photo's width or height) for
+    /// Generative expand.
+    pub fn take_expand_request(&mut self) -> Option<[f64; 4]> {
+        self.expand_asked.take()
     }
 
     /// An AI mask asked for since the last call (a button, or a click with Select object):

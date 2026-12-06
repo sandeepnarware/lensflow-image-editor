@@ -1,0 +1,167 @@
+# FFmpeg for the highlight reels (see NOTICE, docs/release.md):
+# - macos: builds an LGPL FFmpeg 8.1.4 for macOS (arm64, and x86_64 cross-compiled) from the
+#   pinned source: --disable-gpl --disable-nonfree, Apple's VideoToolbox (h264_videotoolbox)
+#   and AudioToolbox, FFmpeg's own decoders, demuxers and AAC encoder, no outside libraries
+#   (so no libass: the app adds subtitles as a track there). Each archive's size and SHA-256
+#   go to the run's summary, to paste into crates/lf-ai/src/assets.rs and
+#   scripts/release/fetch-ffmpeg.sh once it is mirrored.
+# - mirror (run by hand with "mirror" ticked): checks every pinned archive and FFmpeg's source
+#   against their pins and uploads them, with the macOS builds, to this repository's release
+#   ffmpeg-8.1.4, which the app and the installers try before BtbN. Files already there are
+#   kept (a pinned macOS build must not be replaced).
+# - check (weekly): the mirror still serves every pinned file, and BtbN's release still exists.
+name: FFmpeg
+
+on:
+  workflow_dispatch:
+    inputs:
+      mirror:
+        description: Upload the checked archives and the macOS builds to the ffmpeg-8.1.4 release
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 4 * * 1"
+  push:
+    paths:
+      - .github/workflows/ffmpeg.yml
+
+env:
+  FFMPEG_VERSION: "8.1.4"
+  FFMPEG_SRC_SHA256: "8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac"
+
+jobs:
+  macos:
+    if: github.event_name != 'schedule'
+    name: macos (${{ matrix.name }})
+    runs-on: macos-14
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            name: arm64
+          - arch: x86_64
+            name: x64
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: brew install nasm
+      - name: Source
+        run: |
+          curl -fL --retry 3 -o ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"
+          echo "${FFMPEG_SRC_SHA256}  ffmpeg.tar.xz" | shasum -a 256 -c -
+          tar -xJf ffmpeg.tar.xz
+      - name: Configure and build
+        working-directory: ffmpeg-${{ env.FFMPEG_VERSION }}
+        run: |
+          cross=""
+          if [ "${{ matrix.arch }}" != "$(uname -m)" ]; then
+            cross="--enable-cross-compile --target-os=darwin"
+          fi
+          # --disable-autodetect: nothing outside macOS is picked up from the runner (Homebrew
+          # libraries would make it non-portable, and some are GPL). System zlib, bzip2 and
+          # iconv are part of macOS.
+          ./configure --prefix="$PWD/../install" \
+            --disable-gpl --disable-nonfree \
+            --enable-static --disable-shared \
+            --disable-autodetect \
+            --enable-videotoolbox --enable-audiotoolbox \
+            --enable-zlib --enable-bzlib --enable-iconv \
+            --disable-ffplay --disable-ffprobe --disable-doc --disable-debug --disable-network \
+            --arch=${{ matrix.arch }} --cc="clang -arch ${{ matrix.arch }}" \
+            --extra-cflags="-mmacosx-version-min=11.0" --extra-ldflags="-mmacosx-version-min=11.0" \
+            $cross
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+      - name: Check
+        run: |
+          bin=install/bin/ffmpeg
+          file "$bin"
+          lipo -archs "$bin" | grep -qx "${{ matrix.arch }}"
+          otool -L "$bin"
+          # Only macOS's own libraries.
+          if otool -L "$bin" | tail -n +2 | grep -vE '^\s*(/usr/lib/|/System/Library/)'; then
+            echo "::error::links a library outside macOS"; exit 1
+          fi
+          if [ "${{ matrix.arch }}" = "$(uname -m)" ]; then
+            "$bin" -hide_banner -L | tr '\n' ' ' | grep -q "GNU Lesser General Public"
+            "$bin" -hide_banner -buildconf | grep -q -- "--disable-gpl"
+            "$bin" -hide_banner -encoders | grep -E ' (h264_videotoolbox|aac) '
+            "$bin" -f lavfi -i "color=c=red:s=160x90:d=1:r=30" -f lavfi -i "sine=d=1" \
+              -c:v h264_videotoolbox -b:v 2M -c:a aac -shortest -y smoke.mp4 || \
+              "$bin" -f lavfi -i "color=c=red:s=160x90:d=1:r=30" -f lavfi -i "sine=d=1" \
+              -c:v mpeg4 -c:a aac -shortest -y smoke.mp4
+          fi
+      - name: Package
+        id: pkg
+        run: |
+          name="ffmpeg-n${FFMPEG_VERSION}-macos-${{ matrix.name }}-lgpl"
+          mkdir -p "$name/bin"
+          cp install/bin/ffmpeg "$name/bin/ffmpeg"
+          cp "ffmpeg-${FFMPEG_VERSION}/LICENSE.md" "ffmpeg-${FFMPEG_VERSION}/COPYING.LGPLv2.1" "$name/"
+          cp packaging/ffmpeg/FFMPEG-README.txt "$name/"
+          { echo "Built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "from https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz (SHA-256 ${FFMPEG_SRC_SHA256})"
+            echo "configuration:"; install/bin/ffmpeg -hide_banner -buildconf 2>/dev/null || true
+          } > "$name/BUILD.txt"
+          tar -cJf "$name.tar.xz" "$name"
+          size=$(wc -c < "$name.tar.xz" | tr -d ' ')
+          sha=$(shasum -a 256 "$name.tar.xz" | cut -d' ' -f1)
+          echo "file=$name.tar.xz" >> "$GITHUB_OUTPUT"
+          {
+            echo "### $name.tar.xz"
+            echo
+            echo "- size: \`$size\`"
+            echo "- sha256: \`$sha\`"
+            echo
+            echo "Pin it (assets.rs \`ffmpeg()\` and fetch-ffmpeg.sh) only after this exact file is on the mirror."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-macos-${{ matrix.name }}
+          path: ${{ steps.pkg.outputs.file }}
+          if-no-files-found: error
+
+  mirror:
+    if: github.event_name == 'workflow_dispatch' && inputs.mirror
+    needs: macos
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ffmpeg-macos-*
+          path: macos
+          merge-multiple: true
+      - name: Upload to the mirror
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LF_MIRROR_REPO: ${{ github.repository }}
+        run: bash scripts/release/mirror-ffmpeg.sh macos/*.tar.xz | tee -a "$GITHUB_STEP_SUMMARY"
+
+  check:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: The mirror serves every pinned file
+        env:
+          LF_FFMPEG_MIRROR_ONLY: "1"
+        run: |
+          for t in windows-x64 windows-arm64 linux-x64 linux-arm64 source; do
+            bash scripts/release/fetch-ffmpeg.sh "$t" "$RUNNER_TEMP/m" --archive
+            rm -rf "$RUNNER_TEMP/m"
+          done
+      - name: BtbN still has the pinned release
+        continue-on-error: true
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' -I -L \
+            https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-03-12-48/ffmpeg-n8.1.4-linux64-lgpl-8.1.tar.xz)
+          if [ "$code" != "200" ]; then
+            echo "::warning::BtbN's pinned release is gone (HTTP $code): the mirror is now the only source"
+          fi

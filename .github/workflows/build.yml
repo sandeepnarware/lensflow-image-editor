@@ -1,0 +1,350 @@
+# Release build: the installers for a version, attached to a draft GitHub release.
+#
+# - On a pushed tag v<version> (which must equal [workspace.package] version in Cargo.toml),
+#   and by hand (Actions -> Build -> Run workflow; "release" ticked attaches the files to the
+#   draft release v<version>, unticked leaves them as the run's artifacts only).
+# - test: fmt, clippy, check-packaging.sh and the workspace's tests on Linux (lavapipe) and
+#   Windows (WARP), except the 228-render parity suite (lf-pipeline/tests/parity.rs), which
+#   ci.yml runs on every push of the same commit.
+# - windows (x64, arm64): release build, FFmpeg fetched beside the exe
+#   (scripts/release/fetch-ffmpeg.sh), WiX v4 MSI, smoke run of the exe extracted from the MSI.
+# - linux (x86_64, aarch64): release build on Ubuntu 22.04 (the glibc baseline), FFmpeg
+#   fetched beside the binary, the .deb (cargo-deb) and the AppImage
+#   (scripts/release/build-appimage.sh, which smoke-runs it).
+# - release: every installer and its .sha256 attached to the draft release; publishing it is
+#   done by hand on GitHub.
+# The arm64 builds run on GitHub's arm64 runners (free for public repositories) and are
+# allowed to fail without stopping the release: their files are attached when they succeed.
+#
+# Only the workflow's own GITHUB_TOKEN is used. Windows code signing is optional: with the
+# secrets WINDOWS_CERT_PFX_BASE64 and WINDOWS_CERT_PASSWORD the exe and the MSI are signed
+# (signtool, DigiCert timestamp); without them both are left unsigned and the summary says so.
+# macOS is not built yet (see the commented job at the end and docs/release.md).
+name: Build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Attach the installers to the draft GitHub release v<version>
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  LF_ALLOW_FALLBACK_ADAPTER: "1"
+  WIX_VERSION: "4.0.6"
+  CARGO_DEB_VERSION: "3.8.0"
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        id: v
+        run: |
+          version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          if [ -z "$version" ]; then echo "::error::no [workspace.package] version in Cargo.toml"; exit 1; fi
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${version} (expected v${version})"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version: $version" >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    name: test (${{ matrix.name }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            name: linux
+          - os: windows-latest
+            name: windows
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-test
+      - name: Software Vulkan and packaging tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 gdb libxml2-utils desktop-file-utils
+          echo "WGPU_BACKEND=vulkan" >> "$GITHUB_ENV"
+      - name: Format
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - name: Check packaging inputs
+        if: runner.os == 'Linux'
+        run: bash scripts/release/check-packaging.sh
+      - name: Clippy
+        if: runner.os == 'Linux'
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      # The parity suite (lf-pipeline/tests/parity.rs) is skipped by its test names (--exact,
+      # so nothing else is caught): it needs a GPU's exact rounding, and ci.yml runs it on
+      # lavapipe for this same commit.
+      - name: Test
+        timeout-minutes: 40
+        shell: bash
+        run: |
+          skip=()
+          for t in identity_is_exact blur_dependent_cases every_case_except_spots spots_cases \
+            spots_regions_match all_228_renders_match spots_and_detail_caches_follow_the_spots; do
+            skip+=(--skip "$t")
+          done
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            bash scripts/ci-test-watchdog.sh cargo test --workspace --no-fail-fast -- --exact "${skip[@]}"
+          else
+            cargo test --workspace --no-fail-fast -- --exact "${skip[@]}"
+          fi
+
+  windows:
+    name: windows (${{ matrix.arch }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            experimental: false
+          - arch: arm64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            experimental: true
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental }}
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      MSI: lensflow-ImageEditor-${{ needs.version.outputs.version }}-windows-${{ matrix.arch }}.msi
+      BIN_DIR: target/${{ matrix.target }}/release
+      DOTNET_ROLL_FORWARD: Major
+      WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+      WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked -p lf-app --target ${{ matrix.target }}
+      - name: Fetch FFmpeg
+        shell: bash
+        run: bash scripts/release/fetch-ffmpeg.sh windows-${{ matrix.arch }} "$BIN_DIR"
+      # Signing material lives in the runner's temp folder and is deleted in an always() step.
+      - name: Sign the executables
+        if: env.WINDOWS_CERT_PFX_BASE64 != ''
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'sign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+          "SIGNTOOL=$($signtool.FullName)" >> $env:GITHUB_ENV
+          & $signtool.FullName sign /fd sha256 /f $pfx /p $env:WINDOWS_CERT_PASSWORD /tr http://timestamp.digicert.com /td sha256 "$env:BIN_DIR\lensflow-image-editor.exe"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      # WiX v4 is a .NET tool (net6; DOTNET_ROLL_FORWARD lets a newer runtime run it).
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: WiX
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version $env:WIX_VERSION
+          wix extension add -g "WixToolset.UI.wixext/$env:WIX_VERSION"
+          wix --version
+      - name: MSI
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          wix build packaging/windows/main.wxs -arch ${{ matrix.arch }} -ext WixToolset.UI.wixext `
+            -d "Version=$env:VERSION" -d "BinDir=$((Resolve-Path $env:BIN_DIR).Path)" -o "dist/$env:MSI"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Sign the MSI
+        if: env.WINDOWS_CERT_PFX_BASE64 != ''
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'sign.pfx'
+          & $env:SIGNTOOL sign /fd sha256 /f $pfx /p $env:WINDOWS_CERT_PASSWORD /tr http://timestamp.digicert.com /td sha256 "dist\$env:MSI"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Remove signing material
+        if: always()
+        shell: pwsh
+        run: Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP 'sign.pfx')
+      # An administrative extract (no install) of the MSI, then the packaged exe's --version
+      # and the FFmpeg beside it.
+      - name: Smoke
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'msi'
+          $p = Start-Process msiexec -ArgumentList '/a', "`"$((Resolve-Path "dist/$env:MSI").Path)`"", '/qn', "TARGETDIR=`"$dir`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec /a failed: $($p.ExitCode)" }
+          $exe = Get-ChildItem -Recurse $dir -Filter lensflow-image-editor.exe | Select-Object -First 1
+          if (-not $exe) { throw 'the MSI has no lensflow-image-editor.exe' }
+          foreach ($f in 'ffmpeg.exe', 'FFMPEG-README.txt', 'FFMPEG-COPYING.LGPLv2.1.txt', 'NOTICE.txt') {
+            if (-not (Test-Path (Join-Path $exe.DirectoryName $f))) { throw "the MSI lacks $f beside the exe" }
+          }
+          $got = (& $exe.FullName --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "--version exited $LASTEXITCODE" }
+          if (-not $got.StartsWith("lensflow-ImageEditor $env:VERSION ")) { throw "--version printed '$got'" }
+          "ok: $got"
+          & (Join-Path $exe.DirectoryName 'ffmpeg.exe') -hide_banner -version | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0) { throw 'the bundled FFmpeg does not run' }
+      - name: Checksum and summary
+        shell: bash
+        run: |
+          cd dist
+          sha256sum "$MSI" > "$MSI.sha256"
+          signed=$([ -n "$WINDOWS_CERT_PFX_BASE64" ] && echo signed || echo unsigned)
+          echo "| $MSI | $(wc -c < "$MSI") bytes | \`$(cut -d' ' -f1 "$MSI.sha256")\` | $signed |" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-windows-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 90
+
+  linux:
+    name: linux (${{ matrix.arch }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            deb_arch: amd64
+            ffmpeg: linux-x64
+            os: ubuntu-22.04
+            experimental: false
+          - arch: aarch64
+            deb_arch: arm64
+            ffmpeg: linux-arm64
+            os: ubuntu-22.04-arm
+            experimental: true
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental }}
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      DEB: lensflow-ImageEditor_${{ needs.version.outputs.version }}_${{ matrix.deb_arch }}.deb
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan1 dpkg-dev file
+      - name: Build
+        run: cargo build --release --locked -p lf-app
+      - name: Fetch FFmpeg
+        run: bash scripts/release/fetch-ffmpeg.sh ${{ matrix.ffmpeg }} target/release
+      - name: .deb
+        run: |
+          cargo install cargo-deb --version "$CARGO_DEB_VERSION" --locked
+          mkdir -p dist
+          cargo deb -p lf-app --no-build --output "dist/$DEB"
+          dpkg-deb --info "dist/$DEB"
+          dpkg-deb --contents "dist/$DEB"
+      - name: Smoke the .deb
+        run: |
+          x="$RUNNER_TEMP/deb"
+          dpkg-deb -x "dist/$DEB" "$x"
+          test -x "$x/usr/lib/lensflow-image-editor/ffmpeg"
+          test -f "$x/usr/share/doc/lensflow-image-editor/FFMPEG-README.txt"
+          got="$("$x/usr/bin/lensflow-image-editor" --version)"
+          case "$got" in "lensflow-ImageEditor $VERSION "*) echo "ok: $got" ;; *) echo "::error::--version printed '$got'"; exit 1 ;; esac
+          "$x/usr/lib/lensflow-image-editor/ffmpeg" -hide_banner -version | head -n 1
+      - name: AppImage
+        run: bash scripts/release/build-appimage.sh --arch ${{ matrix.arch }} --no-build --ffmpeg-dir target/release --out dist
+      - name: Checksums and summary
+        run: |
+          cd dist
+          sha256sum "$DEB" > "$DEB.sha256"
+          for f in "$DEB" *.AppImage; do
+            echo "| $f | $(wc -c < "$f") bytes | \`$(sha256sum "$f" | cut -d' ' -f1)\` |" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 90
+
+  # macOS is not built yet: packaging/macos/ holds the bundle inputs (Info.plist,
+  # entitlements, DMG read-me), but there is no .app/DMG assembly script and FFmpeg has no
+  # macOS pin (docs/release.md, "FFmpeg for macOS"). When both exist, a job along these lines
+  # (docs/plans/2026-10-26-packaging-and-release.md, Task 3) goes here, and `release` needs it:
+  #
+  # macos:
+  #   needs: version
+  #   runs-on: macos-14
+  #   env:
+  #     APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}   # optional: unsigned without
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: dtolnay/rust-toolchain@stable
+  #       with: { targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
+  #     - run: |
+  #         cargo build --release --locked -p lf-app --target aarch64-apple-darwin
+  #         cargo build --release --locked -p lf-app --target x86_64-apple-darwin
+  #         # lipo -create, assemble lensflow-ImageEditor.app from packaging/macos (@VERSION@),
+  #         # fetch-ffmpeg.sh macos-<arch> into Contents/MacOS, codesign + notarise when the
+  #         # Apple secrets exist, hdiutil create the DMG, smoke --version from the mounted DMG.
+
+  release:
+    needs: [version, test, windows, linux]
+    if: github.ref_type == 'tag' || inputs.release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          path: dist
+          merge-multiple: true
+      - name: Draft release
+        run: |
+          ls -l dist
+          if state="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [ "$state" != "true" ]; then
+              echo "::error::release $TAG is already published; bump the version instead of replacing its files"
+              exit 1
+            fi
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --draft --target "$GITHUB_SHA" \
+              --title "lensflow-ImageEditor ${TAG#v}" --generate-notes
+          fi
+          echo "Draft release $TAG: $(gh release view "$TAG" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"

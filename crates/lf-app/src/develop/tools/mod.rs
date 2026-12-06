@@ -664,6 +664,35 @@ impl Develop {
                 // A drag still pans the photo.
                 input.owns_drag = false;
             }
+            Active::Crop(tool) if tool.extend.is_some() => {
+                // "Extend canvas": the drags move the canvas's edges; the crop stays.
+                let reach = map.span(HANDLE_REACH);
+                let c = edit.settings.crop;
+                if response.drag_started()
+                    && let Some(at) = origin
+                {
+                    tool.press_extend(map.to_output(at), reach);
+                }
+                if response.dragged()
+                    && tool.dragging()
+                    && let Some(at) = pointer
+                {
+                    tool.drag_extend(&c, map.to_output(at));
+                }
+                if response.drag_stopped() {
+                    tool.release();
+                }
+                let handle = tool.handle().or_else(|| {
+                    let e = tool.extend?;
+                    response
+                        .hover_pos()
+                        .and_then(|at| crop::handle_at(&e, map.to_output(at), reach))
+                        .filter(|h| *h != crop::Handle::Move)
+                });
+                if let Some(handle) = handle {
+                    ui.ctx().set_cursor_icon(cursor(handle));
+                }
+            }
             Active::Crop(tool) => {
                 let (tw, th) = crop::turned(&edit.settings, full.0, full.1);
                 let reach = map.span(HANDLE_REACH);
@@ -990,13 +1019,18 @@ impl Develop {
         };
         let painter = ui.painter().with_clip_rect(area);
         match active {
-            Active::Crop(tool) => paint_crop(
-                &painter,
-                map,
-                &edit.settings.crop,
-                tool.grid(),
-                self.tools.crop_overlay,
-            ),
+            Active::Crop(tool) => {
+                paint_crop(
+                    &painter,
+                    map,
+                    &edit.settings.crop,
+                    tool.grid(),
+                    self.tools.crop_overlay,
+                );
+                if let Some(e) = &tool.extend {
+                    paint_extend(&painter, map, e);
+                }
+            }
             Active::WhiteBalance | Active::Targeted(_) | Active::PointColour => {}
             Active::Guided(tool) => {
                 let m =
@@ -1067,6 +1101,8 @@ impl Develop {
     pub(super) fn tool_ui(&mut self, ui: &mut egui::Ui, toasts: &mut Toasts) {
         let open = self.tool();
         let local_ai = self.local_ai;
+        let cloud_ai = self.cloud_ai;
+        let mut expand = None;
         let mut toggle = None;
         // Wrapped: four tools are close to the side panel's width.
         ui.horizontal_wrapped(|ui| {
@@ -1121,12 +1157,22 @@ impl Develop {
         match active {
             Active::Crop(tool) => {
                 let mut p = panels::crop::CropPanelOutput::default();
-                edit.set(|s| p = panels::crop::show(ui, s, full.0, full.1, sample));
+                // The crop holds still while a canvas is drawn around it.
+                ui.add_enabled_ui(tool.extend.is_none(), |ui| {
+                    edit.set(|s| p = panels::crop::show(ui, s, full.0, full.1, sample));
+                });
                 if let Some(on) = p.straightening {
                     tool.straightening = on;
                 }
                 out.changed = p.changed;
                 out.commit = p.commit;
+                ui.add_space(6.0);
+                let (tw, th) = crop::turned(&edit.settings, full.0, full.1);
+                let pixels = (edit.settings.crop.w * tw, edit.settings.crop.h * th);
+                if let Some(m) = extend_ui(ui, tool, &edit.settings.crop, pixels, cloud_ai) {
+                    expand = Some(m);
+                    action = Some(CropAction::Done);
+                }
                 let next = self.tools.crop_overlay.next();
                 if ui
                     .button(format!("Overlay: {}", self.tools.crop_overlay.name()))
@@ -1199,6 +1245,9 @@ impl Develop {
         }
         ui.separator();
         self.absorb_tool(out, toasts);
+        if expand.is_some() {
+            self.expand_asked = expand;
+        }
         match action {
             Some(CropAction::Done) => self.leave_tool(toasts),
             Some(CropAction::Cancel) => self.cancel_tool(toasts),
@@ -1727,6 +1776,96 @@ fn paint_spot(painter: &egui::Painter, map: &SpotMap, s: &Spot, selected: bool) 
 
 /// The crop frame over the whole turned photo: dimmed outside, the frame, the handles, and
 /// the composition overlay (faint, stronger while dragging).
+pub const EXTEND: &str = "Extend canvas (AI)";
+pub const EXTEND_HINT: &str = "Drag the outer frame's edges out past the photo. Cloud AI fills the new area; the cropped photo is kept exactly.";
+pub const FILL_AI: &str = "Fill with AI (credits)";
+pub const NO_CLOUD_AI: &str =
+    "Cloud AI is not available now (it needs your studio in good standing and a recent check).";
+
+/// The crop panel's "Extend canvas" part: the toggle, the canvas's size, and "Fill with AI",
+/// which answers the margins to expand by (`cloud_ai`: whether cloud AI may be used).
+/// `pixels`: the crop's size in pixels.
+fn extend_ui(
+    ui: &mut egui::Ui,
+    tool: &mut CropTool,
+    c: &Crop,
+    pixels: (f64, f64),
+    cloud_ai: bool,
+) -> Option<[f64; 4]> {
+    if ui
+        .selectable_label(tool.extend.is_some(), EXTEND)
+        .on_hover_text("Grow the canvas past the photo for Generative expand")
+        .clicked()
+    {
+        tool.toggle_extend(c);
+    }
+    tool.extend?;
+    ui.label(RichText::new(EXTEND_HINT).color(theme::MUTED));
+    let margins = tool.margins(c);
+    if let Some(m) = margins {
+        let (w, h) = pixels;
+        ui.label(format!(
+            "Canvas {:.0} x {:.0} px",
+            w * (1.0 + m[0] + m[2]),
+            h * (1.0 + m[1] + m[3])
+        ));
+    }
+    if !cloud_ai {
+        ui.label(RichText::new(NO_CLOUD_AI).color(theme::MUTED));
+    }
+    let fill = ui
+        .add_enabled(cloud_ai && margins.is_some(), egui::Button::new(FILL_AI))
+        .on_hover_text("Applies the crop and opens Generative expand with this canvas");
+    if fill.clicked() { margins } else { None }
+}
+
+/// The "Extend canvas" frame `e` (fractions of the turned frame, past the photo where it was
+/// dragged): what lies outside the photo tinted, its outline and handles.
+fn paint_extend(painter: &egui::Painter, map: ScreenMap, e: &Crop) {
+    let frame = Rect::from_min_max(
+        map.to_screen((e.x, e.y)),
+        map.to_screen((e.x + e.w, e.y + e.h)),
+    );
+    let photo = map.to_screen((0.0, 0.0));
+    let photo = Rect::from_min_max(photo, map.to_screen((1.0, 1.0)));
+    let tint = Color32::from_rgba_unmultiplied(120, 90, 220, 70);
+    for r in [
+        Rect::from_min_max(frame.min, egui::pos2(frame.max.x, photo.min.y)),
+        Rect::from_min_max(egui::pos2(frame.min.x, photo.max.y), frame.max),
+        Rect::from_min_max(
+            egui::pos2(frame.min.x, photo.min.y.max(frame.min.y)),
+            egui::pos2(photo.min.x, photo.max.y.min(frame.max.y)),
+        ),
+        Rect::from_min_max(
+            egui::pos2(photo.max.x, photo.min.y.max(frame.min.y)),
+            egui::pos2(frame.max.x, photo.max.y.min(frame.max.y)),
+        ),
+    ] {
+        if r.is_positive() {
+            painter.rect_filled(r, 0.0, tint);
+        }
+    }
+    let accent = Color32::from_rgb(170, 140, 255);
+    painter.rect_stroke(
+        frame,
+        0.0,
+        Stroke::new(1.5, accent),
+        egui::StrokeKind::Middle,
+    );
+    for handle in crop::Handle::RESIZE {
+        let (ax, ay) = handle.anchor();
+        let at = egui::pos2(
+            frame.left() + frame.width() * ax as f32,
+            frame.top() + frame.height() * ay as f32,
+        );
+        painter.rect_filled(
+            Rect::from_center_size(at, egui::vec2(9.0, 9.0)),
+            1.0,
+            accent,
+        );
+    }
+}
+
 fn paint_crop(
     painter: &egui::Painter,
     map: ScreenMap,

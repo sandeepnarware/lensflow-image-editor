@@ -45,6 +45,10 @@ pub enum Purpose {
     DcpFile,
     /// Replace sky's sky photo.
     SkyFile,
+    /// Cloud AI's video or audio file.
+    CloudFile,
+    /// The highlight reel's music.
+    ReelMusic,
     /// The printer and paper profile for soft-proofing.
     ProofProfile,
     /// The application "Edit in external editor" uses.
@@ -225,6 +229,8 @@ impl Library {
             Purpose::LutFile => "Choose a .cube LUT",
             Purpose::DcpFile => "Choose a .dcp camera profile",
             Purpose::SkyFile => "Choose a photo of a sky",
+            Purpose::CloudFile => crate::dialogs::cloud_ai::CHOOSE_FILE,
+            Purpose::ReelMusic => crate::dialogs::cloud_ai::CHOOSE_MUSIC,
             Purpose::ProofProfile => "Choose a printer and paper profile",
             Purpose::Editor => "Choose an application",
             Purpose::PrintPdf => "Save the PDF",
@@ -315,6 +321,14 @@ impl Library {
             }
             return;
         }
+        if matches!(purpose, Purpose::CloudFile | Purpose::ReelMusic) {
+            match result {
+                Ok(Some(chosen)) => self.cloud_file_chosen(purpose, chosen.path),
+                Ok(None) => {}
+                Err(e) => env.toasts.push(Level::Warning, e),
+            }
+            return;
+        }
         if purpose == Purpose::DcpFile {
             match result {
                 Ok(Some(chosen)) => self.import_dcp(chosen.path, env),
@@ -392,6 +406,8 @@ impl Library {
             | Purpose::LutFile
             | Purpose::DcpFile
             | Purpose::SkyFile
+            | Purpose::CloudFile
+            | Purpose::ReelMusic
             | Purpose::ProofProfile
             | Purpose::Editor
             | Purpose::PrintPdf => {}

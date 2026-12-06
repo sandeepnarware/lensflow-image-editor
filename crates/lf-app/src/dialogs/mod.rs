@@ -8,6 +8,7 @@ pub mod album;
 pub mod auto_import;
 pub mod auto_stack;
 pub mod batch;
+pub mod cloud_ai;
 pub mod export;
 pub mod export_presets;
 pub mod gallery_export;

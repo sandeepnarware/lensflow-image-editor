@@ -635,6 +635,20 @@ lensfun contributors, https://lensfun.github.io), downloaded on first use from a
 snapshot and checked by SHA-256; it is not bundled. The app turns a profile into its own
 lens sliders; the database itself is used unmodified.
 webbrowser opens links (Help > About) in the system browser.
+Highlight reels (cloud AI video) run FFmpeg (https://ffmpeg.org, LGPL-2.1-or-later, (c) the
+FFmpeg developers) as a separate program, never linked; it may be replaced with any other
+build. On Windows and Linux it is the LGPL build from BtbN's FFmpeg-Builds
+(https://github.com/BtbN/FFmpeg-Builds, release autobuild-2026-12-03-12-48), version 8.1.4,
+shipped beside the app by the installers (with FFMPEG-README.txt and the LGPL's text) or
+downloaded on first use, from LensFlow's mirror
+(https://github.com/sandeepnarware/lensflow-image-editor/releases/tag/ffmpeg-8.1.4) or BtbN's
+release, and checked by SHA-256. On macOS it is an FFmpeg the user installs (Homebrew), or
+an LGPL build of the same version made by this project's .github/workflows/ffmpeg.yml
+(--disable-gpl --disable-nonfree, Apple's VideoToolbox, no outside libraries) once pinned.
+FFmpeg's complete source for this version is offered at https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz
+and beside the builds on LensFlow's mirror; LensFlow will also send a copy on request for
+three years (packaging/ffmpeg/FFMPEG-README.txt).
+lzma-rs (MIT) unpacks that download on Linux.
 winresource (MIT) is build-only on Windows: it embeds the program icon and version
 information into the .exe and is not itself shipped.
 This notice is compiled into lensflow-ImageEditor and shown under Help > About.

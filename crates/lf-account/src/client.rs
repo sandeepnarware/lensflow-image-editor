@@ -194,11 +194,47 @@ pub(crate) fn map_body(status: u16, body: Value) -> Result<Value, AccountError> 
         }
         (403 | 402, "subscription_paused") => AccountError::Locked(LockReason::Paused, message),
         (402, "subscription_required") => AccountError::ReadOnly(message),
+        (402, "ai_credits") => AccountError::AiCredits {
+            message: given_or(&body, crate::ai_cloud::NO_CREDITS),
+            needed_paise: paise(&body, "needed_paise"),
+            balance_paise: paise(&body, "balance_paise"),
+        },
+        (429, "ai_daily_cap") => {
+            AccountError::AiDailyCap(given_or(&body, crate::ai_cloud::DAILY_CAP))
+        }
+        (503, "ai_tool_unavailable") => AccountError::AiUnavailable {
+            message: given_or(&body, crate::ai_cloud::TOOL_UNAVAILABLE),
+            tool: true,
+        },
+        (503, "ai_unavailable") => AccountError::AiUnavailable {
+            message: given_or(&body, crate::ai_cloud::AI_UNAVAILABLE),
+            tool: false,
+        },
+        (403, "ai_disabled") => {
+            AccountError::AiDisabled(given_or(&body, crate::ai_cloud::AI_DISABLED))
+        }
+        (422, "ai_rejected") => {
+            AccountError::AiRejected(given_or(&body, crate::ai_cloud::REJECTED))
+        }
         (422, "plan_limit") => AccountError::PlanLimit(message),
         (422, _) => AccountError::Validation(validation_map(&body, message)),
         (429, _) => AccountError::RateLimited,
         _ => AccountError::Server(status, message),
     })
+}
+
+/// The answer's own `message` when it has one, else `fallback` (both ready to show).
+fn given_or(body: &Value, fallback: &str) -> String {
+    body.get("message")
+        .and_then(Value::as_str)
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or(fallback)
+        .to_string()
+}
+
+/// A whole number of paise from the answer (0 when absent).
+fn paise(body: &Value, key: &str) -> i64 {
+    body.get(key).and_then(Value::as_i64).unwrap_or(0)
 }
 
 fn validation_map(body: &Value, message: String) -> BTreeMap<String, String> {

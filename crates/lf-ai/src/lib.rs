@@ -8,6 +8,7 @@
 //! ([`tiles`]) so memory stays bounded.
 
 pub mod assets;
+pub mod composite;
 pub mod cull;
 pub mod depth;
 pub mod faces;

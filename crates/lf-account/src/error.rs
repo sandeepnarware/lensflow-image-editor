@@ -38,4 +38,28 @@ pub enum AccountError {
     TwoFactorRequired,
     #[error("validation failed: {0:?}")]
     Validation(BTreeMap<String, String>),
+    /// Cloud AI: the studio's AI credits do not cover the job (402 `ai_credits`). The
+    /// message is ready to show; the dialog offers "Buy credits".
+    #[error("{message}")]
+    AiCredits {
+        message: String,
+        needed_paise: i64,
+        balance_paise: i64,
+    },
+    /// Cloud AI: the studio's daily cap is reached (429 `ai_daily_cap`).
+    #[error("{0}")]
+    AiDailyCap(String),
+    /// Cloud AI: the tool (`tool: true`, `ai_tool_unavailable`) or cloud AI as a whole
+    /// (`ai_unavailable`) is not available now (503).
+    #[error("{message}")]
+    AiUnavailable { message: String, tool: bool },
+    /// Cloud AI is switched off for this studio (403 `ai_disabled`).
+    #[error("{0}")]
+    AiDisabled(String),
+    /// The model refused the request (422 `ai_rejected`): often the prompt or the picture.
+    #[error("{0}")]
+    AiRejected(String),
+    /// A cloud result's link has expired: fetch the job again for a fresh one.
+    #[error("The result's download link has expired.")]
+    ResultExpired,
 }

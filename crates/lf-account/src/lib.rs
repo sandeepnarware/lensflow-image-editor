@@ -1,6 +1,7 @@
 //! LensFlow account access for the desktop editor: a blocking HTTP client, sign-in,
 //! the token store, and the entitlement gate with its offline grace.
 
+pub mod ai_cloud;
 pub mod auth;
 pub mod client;
 pub mod entitlement;

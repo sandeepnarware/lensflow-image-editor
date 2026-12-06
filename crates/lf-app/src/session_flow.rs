@@ -160,6 +160,21 @@ impl SessionFlow {
         })
     }
 
+    /// Cloud AI's client: the studio in good standing, checked in the last few hours, and
+    /// cloud AI not turned off (`off`). `None` otherwise.
+    pub fn cloud_link(&self, off: bool) -> Option<lf_account::Client> {
+        let decision = self.account.decision.as_ref()?;
+        if off || !decision.cloud_ai_allowed() {
+            return None;
+        }
+        self.account.studio_client()
+    }
+
+    /// The studio's AI credits (paise), as the last check reported them.
+    pub fn ai_balance(&self) -> Option<i64> {
+        self.account.decision.as_ref()?.balance_paise()
+    }
+
     /// Checks the entitlement now (before an AI call or an export); the answer arrives as
     /// `Msg::Gate` and updates [`SessionFlow::gate`].
     pub fn refresh_now(&mut self, jobs: &Jobs, reason: &str) {

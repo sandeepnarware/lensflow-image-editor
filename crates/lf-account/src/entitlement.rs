@@ -6,6 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// A cached entitlement is trusted for this long after `checked_at`.
 pub const GRACE: Duration = Duration::from_secs(7 * 86_400);
+/// Cloud AI spends credits: it needs a check younger than this (the gate's own period).
+pub const CLOUD_FRESH: Duration = Duration::from_secs(4 * 3_600);
 /// A cache dated further ahead than this is treated as expired (a clock set back).
 const CLOCK_SKEW: Duration = Duration::from_secs(300);
 const OFFLINE_MESSAGE: &str = "Connect to the internet to keep using lensflow-ImageEditor.";
@@ -26,8 +28,17 @@ pub enum Standing {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AiStatus {
     pub available: bool,
+    /// AI requests left this month (older servers; kept for older app versions).
     #[serde(default)]
     pub remaining: Option<u64>,
+    /// The studio's AI credits, in paise (1 credit = ₹1 = 100 paise): all of them, the free
+    /// monthly part and the bought part. `None` from a server without credits.
+    #[serde(default)]
+    pub balance_paise: Option<i64>,
+    #[serde(default)]
+    pub free_paise: Option<i64>,
+    #[serde(default)]
+    pub paid_paise: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -92,6 +103,9 @@ impl Entitlement {
             ai: AiStatus {
                 available: true,
                 remaining: Some(10),
+                balance_paise: Some(25_000),
+                free_paise: Some(5_000),
+                paid_paise: Some(20_000),
             },
             studio: StudioInfo {
                 id: 1,
@@ -207,6 +221,27 @@ impl Decision {
     /// they use none of the plan's server AI allowance.
     pub fn local_ai_allowed(&self) -> bool {
         self.active().is_some()
+    }
+
+    /// Cloud AI (on the studio's credits): an active standing with AI available, from a check
+    /// younger than [`CLOUD_FRESH`]. Read-only, offline or stale standings keep the local AI
+    /// tools but not cloud AI.
+    pub fn cloud_ai_allowed(&self) -> bool {
+        match self {
+            Decision::Allow(e) => e.standing == Standing::Active && e.ai.available,
+            Decision::AllowStale(e, age) => {
+                *age < CLOUD_FRESH && e.standing == Standing::Active && e.ai.available
+            }
+            _ => false,
+        }
+    }
+
+    /// The studio's AI credits in paise, when the server reports them.
+    pub fn balance_paise(&self) -> Option<i64> {
+        match self {
+            Decision::Allow(e) | Decision::AllowStale(e, _) => e.ai.balance_paise,
+            _ => None,
+        }
     }
 
     /// Export to a LensFlow gallery (false in `read_only` and unknown standings). Export to

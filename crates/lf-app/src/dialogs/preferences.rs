@@ -23,6 +23,9 @@ pub const EDITOR: &str = "External editor";
 pub const NO_EDITOR: &str = "None chosen yet.";
 pub const FORGET: &str = "Forget";
 pub const EDITOR_NOTE: &str = "Edit in external editor (Ctrl+E) opens a TIFF copy in this application. Forget it to choose another the next time.";
+pub const CLOUD: &str = "Cloud AI";
+pub const CLOUD_OFF: &str = "Turn off cloud AI";
+pub const CLOUD_NOTE: &str = "Cloud AI sends a rendered copy of the part being changed (never the RAW file) to LensFlow and uses your studio's AI credits. When it is off, only the AI tools that run on this computer are offered.";
 pub const LOGS: &str = "Log folder";
 pub const SHOW_LOGS: &str = "Show";
 
@@ -124,6 +127,13 @@ pub fn show(ctx: &egui::Context, prefs: &mut Prefs, view: &PrefsView) -> Option<
             }
         });
         ui.label(RichText::new(EDITOR_NOTE).small());
+        ui.add_space(12.0);
+
+        ui.label(RichText::new(CLOUD).strong());
+        if ui.checkbox(&mut prefs.cloud_ai_off, CLOUD_OFF).changed() {
+            action = Some(PrefsAction::Changed);
+        }
+        ui.label(RichText::new(CLOUD_NOTE).small());
         ui.add_space(12.0);
 
         ui.label(RichText::new(LOGS).strong());

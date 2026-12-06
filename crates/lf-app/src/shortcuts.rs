@@ -106,6 +106,23 @@ pub enum Action {
     FindPeople,
     /// Suggest keywords for photos, for search.
     FindKeywords,
+    // AI (cloud, paid in credits)
+    /// Change photos as described, optionally only in an area; new files beside them.
+    CloudEdit,
+    /// Fill a painted area with new content.
+    CloudFill,
+    /// Replace the background behind the subject.
+    CloudBackground,
+    /// Grow the canvas to a new shape and fill the edges.
+    CloudExpand,
+    /// Enlarge for big prints, in tiles.
+    CloudUpscale,
+    /// A new picture from up to 10 selected photos.
+    CloudCreative,
+    /// Photo to clip, and video tools.
+    CloudVideo,
+    /// Photos and music to a beat-cut MP4.
+    HighlightReel,
     // Stacks
     /// Gather the selected photos into a stack under the active one.
     Stack,
@@ -242,6 +259,14 @@ impl Action {
             Action::AssistedCulling => "Assisted culling…",
             Action::FindPeople => "Find people…",
             Action::FindKeywords => "Find keywords…",
+            Action::CloudEdit => "Prompt edit (cloud)…",
+            Action::CloudFill => "Generative fill (cloud)…",
+            Action::CloudBackground => "Replace background (cloud)…",
+            Action::CloudExpand => "Generative expand (cloud)…",
+            Action::CloudUpscale => "Upscale for print (cloud)…",
+            Action::CloudCreative => "Creative from photos (cloud)…",
+            Action::CloudVideo => "Photo to clip and video (cloud)…",
+            Action::HighlightReel => "Highlight reel (cloud)…",
             Action::Stack => "Group into stack",
             Action::Unstack => "Unstack",
             Action::ToggleStack => "Expand / collapse stack",

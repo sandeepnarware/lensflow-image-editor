@@ -290,7 +290,15 @@ impl Library {
     /// AI → Remove objects: the painting dialog for the one photo (the open one in Develop),
     /// its picture rendered on the `Open` lane.
     pub(super) fn open_remove(&mut self, env: &mut Env) {
-        let ids = self.ai_targets();
+        self.open_painting(false, env);
+    }
+
+    /// The painting dialog, for Remove objects or (`cloud`) for cloud AI's area.
+    pub(super) fn open_painting(&mut self, cloud: bool, env: &mut Env) {
+        let ids = match &self.cloud {
+            Some(d) if cloud => d.ids.clone(),
+            _ => self.ai_targets(),
+        };
         let (Some(&id), Some(root)) = (ids.first(), self.root.clone()) else {
             return;
         };
@@ -308,12 +316,27 @@ impl Library {
                     .map(|p| Box::new(crate::library::compare::Pixels(p)));
             Msg::RemoveRendered { id, result }
         });
-        self.remove = Some(RemoveDialog::new(id));
+        self.remove = Some(if cloud {
+            RemoveDialog::for_cloud(id)
+        } else {
+            RemoveDialog::new(id)
+        });
     }
 
     pub(super) fn wires_selected(&mut self, id: i64, result: Result<lf_ai::Gray, String>) {
         if let Some(dialog) = self.remove.as_mut().filter(|d| d.id == id) {
             dialog.wires_found(result);
+        }
+    }
+
+    pub(super) fn object_selected(
+        &mut self,
+        id: i64,
+        erase: bool,
+        result: Result<(std::sync::Arc<lf_ai::objects::Embedding>, lf_ai::Gray), String>,
+    ) {
+        if let Some(dialog) = self.remove.as_mut().filter(|d| d.id == id) {
+            dialog.object_found(result, erase);
         }
     }
 
@@ -366,6 +389,40 @@ impl Library {
                         .map_err(|e| e.to_string());
                     Msg::WiresSelected { id, result }
                 });
+            }
+            RemoveAction::SelectObject {
+                picture,
+                at,
+                erase,
+                embedding,
+            } => {
+                let id = dialog.id;
+                let engine = self.ai_engine();
+                env.jobs.spawn(Lane::Long, "select object", move || {
+                    let stop = std::sync::atomic::AtomicBool::new(false);
+                    let result = engine
+                        .prepare(&lf_ai::objects::OBJECT_MODELS, &mut |_, _| {}, &stop)
+                        .and_then(|()| {
+                            let embedding = match embedding {
+                                Some(e) => e,
+                                None => {
+                                    std::sync::Arc::new(lf_ai::objects::embed(&engine, &picture)?)
+                                }
+                            };
+                            let found = lf_ai::objects::decode(
+                                &engine, &embedding, at, picture.w, picture.h,
+                            )?;
+                            Ok((embedding, found))
+                        })
+                        .map_err(|e| e.to_string());
+                    Msg::ObjectSelected { id, erase, result }
+                });
+            }
+            RemoveAction::Remove(mask) if dialog.cloud => {
+                self.remove = None;
+                if let Some(cloud) = &mut self.cloud {
+                    cloud.painted = Some(std::sync::Arc::new(mask));
+                }
             }
             RemoveAction::Remove(mask) => {
                 let id = dialog.id;

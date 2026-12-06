@@ -10,6 +10,12 @@
 //! committed once on `Enter` or when the tool is left; `Esc` puts back the settings the tool
 //! was entered with. A quarter turn, a flip and the end of a straighten drag each commit at
 //! once (one history step each), as the other panels' controls do.
+//!
+//! "Extend canvas" (for cloud AI's Generative expand) freezes the crop and puts a second frame
+//! around it that may be dragged out past the photo, by its eight handles, up to
+//! [`lf_ai::composite::MAX_MARGIN`] of the crop on each side. It is never part of the
+//! settings (a crop cannot leave the photo): [`CropTool::margins`] reads it as the margins
+//! the expand grows the cropped photo by, and "Fill with AI" hands them to the cloud dialog.
 
 use super::ToolOutput;
 use crate::develop::edit_state::EditState;
@@ -378,6 +384,55 @@ pub struct CropTool {
     drag: Option<Drag>,
     /// The straighten slider is being dragged (the thirds grid shows).
     pub straightening: bool,
+    /// "Extend canvas" is on: the canvas around the crop, in fractions of the turned frame
+    /// (it may leave 0..1). Drags then move this frame's edges, not the crop's.
+    pub extend: Option<Crop>,
+}
+
+/// The canvas for a drag of `(dx, dy)` on `handle`, from `start`: the dragged edges move,
+/// never inside the crop `c` and never more than [`lf_ai::composite::MAX_MARGIN`] of it
+/// beyond. A move does nothing (the photo stays where the crop puts it).
+pub fn extend_drag(start: Crop, c: &Crop, handle: Handle, (dx, dy): (f64, f64)) -> Crop {
+    let most = lf_ai::composite::MAX_MARGIN;
+    let (mut left, mut top) = (start.x, start.y);
+    let (mut right, mut bottom) = (start.x + start.w, start.y + start.h);
+    if handle == Handle::Move {
+        return start;
+    }
+    if handle.west() {
+        left = (left + dx).clamp(c.x - most * c.w, c.x);
+    }
+    if handle.east() {
+        right = (right + dx).clamp(c.x + c.w, c.x + c.w + most * c.w);
+    }
+    if handle.north() {
+        top = (top + dy).clamp(c.y - most * c.h, c.y);
+    }
+    if handle.south() {
+        bottom = (bottom + dy).clamp(c.y + c.h, c.y + c.h + most * c.h);
+    }
+    Crop {
+        x: left,
+        y: top,
+        w: right - left,
+        h: bottom - top,
+    }
+}
+
+/// The margins (left, top, right, bottom, shares of the crop's width or height) the canvas
+/// `e` adds around the crop `c`; `None` when it adds nothing to speak of (under a thousandth).
+pub fn margins(e: &Crop, c: &Crop) -> Option<[f64; 4]> {
+    if c.w <= 0.0 || c.h <= 0.0 {
+        return None;
+    }
+    let m = [
+        (c.x - e.x) / c.w,
+        (c.y - e.y) / c.h,
+        (e.x + e.w - c.x - c.w) / c.w,
+        (e.y + e.h - c.y - c.h) / c.h,
+    ]
+    .map(|v| v.max(0.0));
+    m.iter().any(|&v| v > 1e-3).then_some(m)
 }
 
 impl CropTool {
@@ -386,7 +441,49 @@ impl CropTool {
             entry: settings.clone(),
             drag: None,
             straightening: false,
+            extend: None,
         }
+    }
+
+    /// "Extend canvas" on (a canvas the size of the crop `c` to drag out) or off.
+    pub fn toggle_extend(&mut self, c: &Crop) {
+        self.drag = None;
+        self.extend = match self.extend {
+            Some(_) => None,
+            None => Some(*c),
+        };
+    }
+
+    /// The margins the drawn canvas adds around the crop `c`, when it adds any.
+    pub fn margins(&self, c: &Crop) -> Option<[f64; 4]> {
+        self.extend.as_ref().and_then(|e| margins(e, c))
+    }
+
+    /// With "Extend canvas" on: a press at `p` on one of the canvas's handles (within `tol`)
+    /// starts a drag of it. False when it missed them.
+    pub fn press_extend(&mut self, p: (f64, f64), tol: (f64, f64)) -> bool {
+        let Some(e) = self.extend else {
+            return false;
+        };
+        self.drag = handle_at(&e, p, tol)
+            .filter(|h| *h != Handle::Move)
+            .map(|handle| Drag {
+                handle,
+                start: e,
+                origin: p,
+            });
+        self.drag.is_some()
+    }
+
+    /// With "Extend canvas" on, the pointer is at `p`: the canvas's dragged edges follow
+    /// (around the crop `c`). True when it changed.
+    pub fn drag_extend(&mut self, c: &Crop, p: (f64, f64)) -> bool {
+        let (Some(d), Some(e)) = (self.drag, self.extend) else {
+            return false;
+        };
+        let next = extend_drag(d.start, c, d.handle, (p.0 - d.origin.0, p.1 - d.origin.1));
+        self.extend = Some(next);
+        next != e
     }
 
     pub fn entry(&self) -> &EditSettings {
@@ -582,6 +679,44 @@ mod tests {
         assert!(inside(&c, TW, TH, 10.0), "{c:?}");
         assert!(c.x > start.x, "it moved: {c:?}");
         assert!(close(c.w, start.w) && close(c.h, start.h), "{c:?}");
+    }
+
+    #[test]
+    fn an_extended_canvas_leaves_the_photo_but_never_shrinks_into_the_crop() {
+        let c = Crop {
+            x: 0.1,
+            y: 0.2,
+            w: 0.5,
+            h: 0.4,
+        };
+        let mut tool = CropTool::enter(&EditSettings::default_settings());
+        assert_eq!(tool.margins(&c), None, "off");
+        tool.toggle_extend(&c);
+        assert_eq!(tool.extend, Some(c));
+        assert_eq!(tool.margins(&c), None, "nothing added yet");
+        // Grab the right edge and drag it out past the photo (x > 1).
+        assert!(tool.press_extend((0.6, 0.4), (0.01, 0.01)));
+        assert!(tool.drag_extend(&c, (1.2, 0.4)));
+        let e = tool.extend.unwrap();
+        assert!(close(e.x + e.w, 1.1), "{e:?}");
+        let m = tool.margins(&c).unwrap();
+        assert!(close(m[2], 1.0) && close(m[0], 0.0), "{m:?}");
+        // As far as MAX_MARGIN of the crop, no further.
+        assert!(!tool.drag_extend(&c, (3.0, 0.4)));
+        tool.release();
+        // The top left corner out, then dragged back inside the crop: held at the crop.
+        assert!(tool.press_extend((0.1, 0.2), (0.01, 0.01)));
+        tool.drag_extend(&c, (0.0, 0.1));
+        let m = tool.margins(&c).unwrap();
+        assert!(close(m[0], 0.2) && close(m[1], 0.25), "{m:?}");
+        tool.drag_extend(&c, (0.3, 0.5));
+        let e = tool.extend.unwrap();
+        assert!(close(e.x, c.x) && close(e.y, c.y), "{e:?}");
+        tool.release();
+        // Inside is not a handle: the canvas does not move.
+        assert!(!tool.press_extend((0.35, 0.4), (0.01, 0.01)));
+        tool.toggle_extend(&c);
+        assert_eq!(tool.extend, None);
     }
 
     #[test]

@@ -10,14 +10,27 @@
 //! edges and shadows' start go too); rubbing out whoever should stay, then Remove, takes the
 //! rest away (Lightroom's distraction removal of people). "Select wires" paints the wires and
 //! power lines found against the sky ([`lf_ai::wires`]) the same way.
+//!
+//! "Click an object" turns clicks into selections (MobileSAM, [`lf_ai::objects`], the model
+//! Develop's "Select object" mask uses): a click adds the object under it to what is painted,
+//! a Shift-click (or Alt-click) takes it away, and dragging still paints. The photo is
+//! described by the image encoder once, on the first click; the description comes back with
+//! the answer and goes with every later click, so those only run the quick decoder. It serves
+//! Remove and cloud AI's "Use this area" alike: both take the painted mask.
 
 use crate::theme;
 use eframe::egui::{self, Color32, Key, Pos2, Rect, RichText, Sense, Vec2};
 use lf_ai::Gray;
+use lf_ai::objects::Embedding;
+use std::sync::Arc;
 
 pub const TITLE: &str = "Remove objects";
 pub const HINT: &str = "Paint over what should go. Alt-drag rubs out.";
 pub const REMOVE: &str = "Remove";
+/// The same painting, choosing the area a cloud AI tool may change.
+pub const CLOUD_TITLE: &str = "Paint the area to change";
+pub const CLOUD_HINT: &str = "Paint over what cloud AI may change; everything else keeps the photo's own pixels. Alt-drag rubs out.";
+pub const USE_AREA: &str = "Use this area";
 pub const CLEAR: &str = "Clear";
 pub const CANCEL: &str = "Cancel";
 pub const SIZE: &str = "Brush size";
@@ -30,6 +43,14 @@ pub const SELECT_WIRES: &str = "Select wires";
 pub const SELECTING_WIRES: &str = "Finding wires against the sky…";
 pub const NO_WIRES: &str = "No wires were found against the sky.";
 pub const WIRES_HINT: &str = "Rub out (Alt-drag) anything that is not a wire, then Remove.";
+pub const SELECT_OBJECT: &str = "Click an object";
+pub const OBJECT_HINT: &str =
+    "Click an object to add it; Shift-click takes one away. Dragging still paints.";
+pub const SELECTING_OBJECT: &str = "Finding the object…";
+pub const NO_OBJECT: &str = "Nothing was found there. Try clicking nearer its middle.";
+/// How much a clicked object is widened (removal needs its edge too), as a share of the long
+/// edge.
+const WIDEN_OBJECT: f32 = 0.004;
 /// How much a found wire is widened, as a share of the mask's long edge.
 const WIDEN_WIRES: f32 = 0.003;
 /// How much a found person is widened, as a share of the mask's long edge.
@@ -47,6 +68,14 @@ pub enum RemoveAction {
     SelectPeople(lf_ai::Rgb),
     /// Find the wires against the sky in this picture (the mask's size) and paint them.
     SelectWires(lf_ai::Rgb),
+    /// Find the object at `at` (0..1 of the picture, the mask's size) and paint it (or, with
+    /// `erase`, rub it out). `embedding` is the picture's encoding from an earlier click.
+    SelectObject {
+        picture: lf_ai::Rgb,
+        at: (f32, f32),
+        erase: bool,
+        embedding: Option<Arc<Embedding>>,
+    },
     Close,
 }
 
@@ -71,6 +100,13 @@ pub struct RemoveDialog {
     pub selecting: bool,
     selecting_wires: bool,
     note: Option<&'static str>,
+    /// Painting for cloud AI (its button says "Use this area").
+    pub cloud: bool,
+    /// "Click an object" is on: a click selects the object under it.
+    pub clicking: bool,
+    selecting_object: bool,
+    /// The picture's encoding (from the first click), for the clicks after.
+    embedding: Option<Arc<Embedding>>,
 }
 
 impl RemoveDialog {
@@ -91,6 +127,18 @@ impl RemoveDialog {
             selecting: false,
             selecting_wires: false,
             note: None,
+            cloud: false,
+            clicking: false,
+            selecting_object: false,
+            embedding: None,
+        }
+    }
+
+    /// The painting dialog choosing cloud AI's area.
+    pub fn for_cloud(id: i64) -> RemoveDialog {
+        RemoveDialog {
+            cloud: true,
+            ..RemoveDialog::new(id)
         }
     }
 
@@ -102,6 +150,61 @@ impl RemoveDialog {
     /// "Select wires" answered: the wires found are painted (added to what is painted).
     pub fn wires_found(&mut self, result: Result<Gray, String>) {
         self.found(result, WIDEN_WIRES, NO_WIRES, WIRES_HINT);
+    }
+
+    /// A click in "Click an object" mode at `(u, v)` (0..1 of the photo); `erase` takes the
+    /// object away. Nothing while a selection is running or before the photo is ready.
+    pub fn click(&mut self, u: f32, v: f32, erase: bool) -> RemoveAction {
+        let Some(picture) = &self.picture else {
+            return RemoveAction::None;
+        };
+        if self.selecting || !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+            return RemoveAction::None;
+        }
+        self.selecting = true;
+        self.selecting_object = true;
+        self.note = None;
+        RemoveAction::SelectObject {
+            picture: picture.clone(),
+            at: (u, v),
+            erase,
+            embedding: self.embedding.clone(),
+        }
+    }
+
+    /// A click's object arrived: painted (widened a little), or with `erase` rubbed out. The
+    /// picture's encoding is kept for the next click.
+    pub fn object_found(&mut self, result: Result<(Arc<Embedding>, Gray), String>, erase: bool) {
+        self.selecting = false;
+        self.selecting_object = false;
+        match result {
+            Ok((embedding, found)) if found.w == self.mw && found.h == self.mh => {
+                self.embedding = Some(embedding);
+                let on: Vec<bool> = found.data.iter().map(|&v| v >= 0.5).collect();
+                if !on.contains(&true) {
+                    self.note = Some(NO_OBJECT);
+                    return;
+                }
+                let r = (WIDEN_OBJECT * self.mw.max(self.mh) as f32).ceil() as usize;
+                let area = if erase {
+                    on
+                } else {
+                    widen(&on, self.mw, self.mh, r)
+                };
+                for (m, hit) in self.mask.iter_mut().zip(area) {
+                    if hit {
+                        *m = if erase { 0 } else { 255 };
+                    }
+                }
+                self.dirty = true;
+                self.note = Some(OBJECT_HINT);
+            }
+            Ok(_) => self.note = Some(NO_OBJECT),
+            Err(e) => {
+                log::warn!("selecting an object failed: {e}");
+                self.note = Some(NO_OBJECT);
+            }
+        }
     }
 
     /// What a selection found, widened by `widen` of the long edge and painted.
@@ -230,8 +333,8 @@ impl RemoveDialog {
         let _ = egui::Modal::new(egui::Id::unique("remove-dialog")).show(ctx, |ui| {
             let max = Vec2::new(screen.width() * 0.8, screen.height() * 0.7);
             ui.set_width(max.x.min(1100.0));
-            ui.heading(TITLE);
-            ui.label(RichText::new(HINT).color(theme::MUTED));
+            ui.heading(if self.cloud { CLOUD_TITLE } else { TITLE });
+            ui.label(RichText::new(if self.cloud { CLOUD_HINT } else { HINT }).color(theme::MUTED));
             ui.add_space(6.0);
             match (&self.texture, &self.failed) {
                 (_, Some(e)) => {
@@ -247,7 +350,12 @@ impl RemoveDialog {
                     let size = texture.size_vec2();
                     let room = Vec2::new(ui.available_width(), max.y.min(720.0));
                     let k = (room.x / size.x).min(room.y / size.y);
-                    let (rect, response) = ui.allocate_exact_size(size * k, Sense::drag());
+                    let sense = if self.clicking {
+                        Sense::click_and_drag()
+                    } else {
+                        Sense::drag()
+                    };
+                    let (rect, response) = ui.allocate_exact_size(size * k, sense);
                     let id = texture.id();
                     ui.painter().image(id, rect, unit(), Color32::WHITE);
                     if let Some(overlay) = &self.overlay {
@@ -273,6 +381,20 @@ impl RemoveDialog {
                     }
                     if response.drag_stopped() {
                         self.last = None;
+                    }
+                    if self.clicking
+                        && response.clicked()
+                        && let Some(p) = response.interact_pointer_pos()
+                    {
+                        let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
+                        action = self.click(
+                            (p.x - rect.left()) / rect.width(),
+                            (p.y - rect.top()) / rect.height(),
+                            shift || alt,
+                        );
+                    }
+                    if self.clicking && response.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
                     }
                     if let Some(p) = response.hover_pos() {
                         let r = self.size * self.mw.max(self.mh) as f32 * rect.width()
@@ -317,10 +439,22 @@ impl RemoveDialog {
                     self.note = None;
                     action = RemoveAction::SelectWires(picture.clone());
                 }
+                if ui
+                    .add_enabled(
+                        self.picture.is_some(),
+                        egui::Button::selectable(self.clicking, SELECT_OBJECT),
+                    )
+                    .clicked()
+                {
+                    self.clicking = !self.clicking;
+                    self.note = self.clicking.then_some(OBJECT_HINT);
+                }
             });
             if self.selecting {
                 let doing = if self.selecting_wires {
                     SELECTING_WIRES
+                } else if self.selecting_object {
+                    SELECTING_OBJECT
                 } else {
                     SELECTING
                 };
@@ -331,7 +465,10 @@ impl RemoveDialog {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(self.painted(), egui::Button::new(REMOVE))
+                    .add_enabled(
+                        self.painted(),
+                        egui::Button::new(if self.cloud { USE_AREA } else { REMOVE }),
+                    )
                     .clicked()
                 {
                     action = RemoveAction::Remove(self.mask());
@@ -441,6 +578,76 @@ mod tests {
             data: vec![0.0; 5000],
         }));
         assert_eq!(d.note, Some(NO_WIRES));
+    }
+
+    fn blob(x0: usize, x1: usize) -> Gray {
+        let mut g = Gray {
+            w: 100,
+            h: 50,
+            data: vec![0.0; 5000],
+        };
+        for y in 20..30 {
+            for x in x0..x1 {
+                g.data[y * 100 + x] = 0.9;
+            }
+        }
+        g
+    }
+
+    #[test]
+    fn a_click_selects_an_object_and_a_shift_click_takes_it_away() {
+        let mut d = RemoveDialog::for_cloud(1);
+        // Before the photo is there, a click does nothing.
+        assert_eq!(d.click(0.5, 0.5, false), RemoveAction::None);
+        d.rendered(Ok(image::RgbaImage::new(100, 50)));
+        d.clicking = true;
+        let RemoveAction::SelectObject {
+            at,
+            erase,
+            embedding,
+            picture,
+        } = d.click(0.3, 0.5, false)
+        else {
+            panic!("a click asks for the object");
+        };
+        assert_eq!(
+            (at, erase, embedding, picture.w),
+            ((0.3, 0.5), false, None, 100)
+        );
+        // One at a time.
+        assert_eq!(d.click(0.6, 0.5, false), RemoveAction::None);
+        assert_eq!(d.click(1.5, 0.5, false), RemoveAction::None);
+
+        let encoded = Arc::new(lf_ai::objects::Embedding::for_tests(100, 50));
+        d.object_found(Ok((encoded.clone(), blob(20, 40))), false);
+        assert_eq!(d.mask[25 * 100 + 30], 255);
+        assert_eq!(d.mask[25 * 100 + 40], 255, "widened a little");
+        assert_eq!(d.mask[25 * 100 + 60], 0);
+        assert_eq!(d.note, Some(OBJECT_HINT));
+        assert!(d.painted());
+
+        // The next click carries the picture's encoding; a Shift-click rubs out.
+        let RemoveAction::SelectObject {
+            erase, embedding, ..
+        } = d.click(0.3, 0.5, true)
+        else {
+            panic!("a second click asks too");
+        };
+        assert!(erase);
+        assert_eq!(embedding.as_deref(), Some(&*encoded));
+        d.object_found(Ok((encoded.clone(), blob(25, 35))), true);
+        assert_eq!(d.mask[25 * 100 + 30], 0);
+        assert_eq!(d.mask[25 * 100 + 22], 255, "the rest stays");
+
+        // Nothing under the click says so.
+        let _ = d.click(0.9, 0.1, false);
+        d.object_found(Ok((encoded, blob(0, 0))), false);
+        assert_eq!(d.note, Some(NO_OBJECT));
+        assert_eq!(
+            d.mask(),
+            d.mask(),
+            "the mask is what Use this area hands on"
+        );
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //! Anything's prompt decoder). The image encoder describes the photo once (its longest side
 //! scaled to 1024; the graph normalises and pads itself); the decoder then answers masks for
 //! the clicked point. The multi-mask decoder offers several readings of one click (a shirt,
-//! the person wearing it, the group); the one it rates best is kept.
+//! the person wearing it, the group); the one it rates best is kept. [`embed`] and [`decode`]
+//! split the two, so a dialog taking several clicks on one picture encodes it once.
 
 use crate::assets::{self, Asset};
 use crate::{AiError, Engine, Gray, Rgb};
@@ -49,15 +50,37 @@ fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
 
-/// The object at `(u, v)` (0..1 of `img`) as a `w × h` mask (0..1); `w × h` should have
-/// `img`'s shape.
-pub fn object_mask(
-    engine: &Engine,
-    img: &Rgb,
-    (u, v): (f32, f32),
-    w: usize,
-    h: usize,
-) -> Result<Gray, AiError> {
+/// What the image encoder made of one picture: kept so further clicks on the same picture
+/// only run the (quick) decoder.
+#[derive(Clone, PartialEq)]
+pub struct Embedding {
+    /// The picture's size, which the click's coordinates are taken in.
+    pub w: usize,
+    pub h: usize,
+    shape: Vec<usize>,
+    data: Vec<f32>,
+}
+
+impl Embedding {
+    /// A stand-in with no model behind it, for other crates' tests of what keeps one.
+    pub fn for_tests(w: usize, h: usize) -> Embedding {
+        Embedding {
+            w,
+            h,
+            shape: vec![1, 256, 64, 64],
+            data: Vec::new(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Embedding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Embedding({}x{}, {:?})", self.w, self.h, self.shape)
+    }
+}
+
+/// Runs the image encoder on `img`.
+pub fn embed(engine: &Engine, img: &Rgb) -> Result<Embedding, AiError> {
     let model = |e: ort::Error| AiError::Model(e.to_string());
     let (rw, rh) = encoder_size(img.w, img.h);
     let resized = img.resized(rw, rh);
@@ -71,11 +94,39 @@ pub fn object_mask(
     let (shape, embeddings) = outputs["image_embeddings"]
         .try_extract_tensor::<f32>()
         .map_err(model)?;
-    let shape: Vec<usize> = shape.iter().map(|&d| d.max(0) as usize).collect();
-    let embeddings = embeddings.to_vec();
-    drop(outputs);
+    Ok(Embedding {
+        w: img.w,
+        h: img.h,
+        shape: shape.iter().map(|&d| d.max(0) as usize).collect(),
+        data: embeddings.to_vec(),
+    })
+}
 
-    let (coords, labels) = prompt(u, v, img.w, img.h);
+/// The object at `(u, v)` (0..1 of `img`) as a `w × h` mask (0..1); `w × h` should have
+/// `img`'s shape.
+pub fn object_mask(
+    engine: &Engine,
+    img: &Rgb,
+    at: (f32, f32),
+    w: usize,
+    h: usize,
+) -> Result<Gray, AiError> {
+    decode(engine, &embed(engine, img)?, at, w, h)
+}
+
+/// The object at `(u, v)` (0..1 of the embedded picture) as a `w × h` mask (0..1), from a
+/// picture already through [`embed`].
+pub fn decode(
+    engine: &Engine,
+    embedding: &Embedding,
+    (u, v): (f32, f32),
+    w: usize,
+    h: usize,
+) -> Result<Gray, AiError> {
+    let model = |e: ort::Error| AiError::Model(e.to_string());
+    let shape = embedding.shape.clone();
+    let embeddings = embedding.data.clone();
+    let (coords, labels) = prompt(u, v, embedding.w, embedding.h);
     let mut decoder = engine.session(&assets::SAM_DECODER)?;
     let t = |shape: Vec<usize>, data: Vec<f32>| {
         ort::value::Tensor::from_array((shape, data)).map_err(model)

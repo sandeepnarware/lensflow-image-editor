@@ -31,7 +31,7 @@ fn open_creates_the_schema() {
         assert!(names.iter().any(|n| n == t), "missing table {t}");
     }
     assert!(names.iter().all(|n| n.len() < 64));
-    assert_eq!(c.schema_version().unwrap(), 13);
+    assert_eq!(c.schema_version().unwrap(), 14);
 }
 
 #[test]
@@ -43,7 +43,7 @@ fn reopening_keeps_data_and_does_not_remigrate() {
         c.add_photo(f, &photo("D:/shoot/a.nef")).unwrap()
     };
     let c = Catalog::open(dir.path()).unwrap();
-    assert_eq!(c.schema_version().unwrap(), 13);
+    assert_eq!(c.schema_version().unwrap(), 14);
     let f = c.add_folder("D:/shoot").unwrap();
     assert!(
         c.add_photo(f, &photo("D:/shoot/a.nef")).is_err(),
@@ -72,7 +72,7 @@ fn a_catalogue_from_a_newer_version_is_refused() {
     drop(conn);
     match Catalog::open(dir.path()) {
         Err(e @ CatalogError::NewerSchema { found, supported }) => {
-            assert_eq!((found, supported), (99, 13));
+            assert_eq!((found, supported), (99, 14));
             assert!(
                 e.to_string()
                     .contains("This catalogue was made by a newer lensflow-ImageEditor."),
@@ -82,4 +82,38 @@ fn a_catalogue_from_a_newer_version_is_refused() {
         Err(e) => panic!("unexpected error {e}"),
         Ok(_) => panic!("a newer catalogue was opened"),
     }
+}
+
+#[test]
+fn migration_14_adds_cloud_jobs_to_a_version_13_catalogue() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = {
+        let c = Catalog::open(dir.path()).unwrap();
+        let f = c.add_folder("D:/shoot").unwrap();
+        c.add_photo(f, &photo("D:/shoot/a.nef")).unwrap()
+    };
+    // Back to version 13: no cloud_jobs table, no version 14.
+    {
+        let conn = rusqlite::Connection::open(dir.path().join(".lensflow/catalog.sqlite")).unwrap();
+        conn.execute_batch("DROP TABLE cloud_jobs; DELETE FROM schema_version WHERE version = 14;")
+            .unwrap();
+    }
+    let c = Catalog::open(dir.path()).unwrap();
+    assert_eq!(c.schema_version().unwrap(), 14);
+    assert!(c.table_names().unwrap().iter().any(|n| n == "cloud_jobs"));
+    // The photo survived and a job can be recorded for it.
+    let job = lf_catalog::cloud_jobs::NewCloudJob {
+        batch: "b".into(),
+        photo_id: Some(id),
+        tool: "image_upscale".into(),
+        params: "{}".into(),
+        params_hash: "h".into(),
+        idempotency_key: "k".into(),
+        mask: None,
+    };
+    let jid = c.add_cloud_job(&job).unwrap();
+    assert_eq!(
+        c.cloud_job(jid).unwrap().unwrap().status,
+        lf_catalog::cloud_jobs::CloudStatus::Queued
+    );
 }

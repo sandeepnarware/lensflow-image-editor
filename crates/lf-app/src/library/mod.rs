@@ -8,6 +8,7 @@
 pub mod ai_ui;
 pub mod albums_ui;
 pub mod auto_import_ui;
+pub mod cloud_ui;
 pub mod compare;
 pub mod cull;
 pub mod cull_ui;
@@ -140,6 +141,18 @@ pub struct Library {
     start_ai_now: bool,
     /// Remove objects' painting dialog, while open.
     remove: Option<crate::dialogs::remove::RemoveDialog>,
+    /// Cloud AI's dialog, while open or running ([`cloud_ui`]); the client the app passes
+    /// (`None` while cloud AI is not allowed or turned off) and the studio's credits.
+    cloud: Option<crate::dialogs::cloud_ai::CloudDialog>,
+    cloud_client: Option<lf_account::Client>,
+    cloud_balance: Option<i64>,
+    cloud_gate_balance: Option<i64>,
+    /// Answers for an earlier cloud dialog are dropped.
+    cloud_seq: u64,
+    /// A cloud run ended: the app checks the entitlement (and so the balance) again.
+    cloud_refresh: bool,
+    /// The catalogue whose unfinished cloud batches were looked for.
+    cloud_checked: Option<PathBuf>,
     /// "Import Lightroom presets…", while open, importing or showing its summary.
     lr_import: Option<crate::dialogs::lr_import::LrImportDialog>,
     /// "Match a Lightroom example…", while open, matching or showing its result.
@@ -286,6 +299,13 @@ impl Library {
             ai: None,
             start_ai_now: false,
             remove: None,
+            cloud: None,
+            cloud_client: None,
+            cloud_balance: None,
+            cloud_gate_balance: None,
+            cloud_seq: 0,
+            cloud_refresh: false,
+            cloud_checked: None,
             lr_import: None,
             lr_example: None,
             auto_stack: None,
@@ -524,6 +544,8 @@ impl Library {
             .is_some_and(crate::dialogs::ai::AiDialog::running)
         {
             Some(crate::dialogs::quit::AI_RUNNING)
+        } else if self.cloud_running() {
+            Some(crate::dialogs::quit::CLOUD_RUNNING)
         } else {
             None
         }
@@ -558,6 +580,7 @@ impl Library {
             lr.stop.store(true, Ordering::SeqCst);
         }
         self.stop_ai();
+        self.stop_cloud();
         self.stop_auto_stack();
     }
 
@@ -964,6 +987,11 @@ impl Library {
             Msg::AiProgress(step) => self.ai_progress(step),
             Msg::RemoveRendered { id, result } => self.remove_rendered(id, result),
             Msg::AiDone(result) => self.ai_done(result, env),
+            Msg::CloudTools { dialog, result } => self.cloud_tools(dialog, result),
+            Msg::CloudQuoted { dialog, result } => self.cloud_quoted(dialog, result),
+            Msg::CloudProgress(p) => self.cloud_progress(p),
+            Msg::CloudDone(result) => self.cloud_done(result, env),
+            Msg::CloudUnfinished { root, result } => self.cloud_unfinished(root, result, env),
             Msg::StackProgress { done, total } => self.stack_progress(done, total),
             Msg::AutoImported {
                 root,
@@ -1038,6 +1066,7 @@ impl Library {
             Msg::Turned { root, ids, failed } => self.turned(root, ids, failed, env),
             Msg::PeopleSelected { id, result } => self.people_selected(id, result),
             Msg::WiresSelected { id, result } => self.wires_selected(id, result),
+            Msg::ObjectSelected { id, erase, result } => self.object_selected(id, erase, result),
             Msg::Renamed { root, result } => self.renamed(root, result, env),
             Msg::DcpImported(result) => match result {
                 Ok(name) => {
@@ -1535,6 +1564,11 @@ impl Library {
         if let Some(tool) = self.develop.take_ai_mask_request(self.ai.is_some()) {
             self.open_ai(tool);
         }
+        if let Some(margins) = self.develop.take_expand_request()
+            && self.cloud_ready(crate::shortcuts::Action::CloudExpand)
+        {
+            self.open_cloud_expand(margins, env);
+        }
         if self.develop.take_lut_import() {
             self.pick_lut(env);
         }
@@ -1601,6 +1635,7 @@ impl Library {
         self.people_dialogs(ui.ctx(), env);
         self.ai_dialog(ui.ctx(), env);
         self.remove_dialog(ui.ctx(), env);
+        self.cloud_dialog(ui.ctx(), env);
         self.lr_import_dialog(ui.ctx(), env);
         self.lr_example_dialog(ui.ctx(), env);
         self.auto_stack_dialog(ui.ctx(), env);
@@ -1635,6 +1670,7 @@ impl Library {
             || self.slideshow.is_some()
             || self.ai.is_some()
             || self.remove.is_some()
+            || self.cloud.is_some()
             || self.lr_import.is_some()
             || self.lr_example.is_some()
     }
@@ -1710,6 +1746,14 @@ impl Library {
             Action::AiRemoveObjects => {
                 self.ai_ready() && self.remove.is_none() && self.ai_targets().len() == 1
             }
+            Action::CloudEdit
+            | Action::CloudFill
+            | Action::CloudBackground
+            | Action::CloudExpand
+            | Action::CloudUpscale
+            | Action::CloudCreative
+            | Action::CloudVideo
+            | Action::HighlightReel => self.cloud_ready(action),
             Action::Stack => self.can_stack(),
             Action::Unstack => self.can_unstack(),
             Action::ToggleStack => self.active_stack().is_some(),
@@ -1863,6 +1907,14 @@ impl Library {
             Action::AiRetouch => self.open_ai(crate::ai_job::AiTool::Retouch { amount: 0.6 }),
             Action::AiCutout => self.open_ai(crate::ai_job::AiTool::Cutout),
             Action::AiRemoveObjects => self.open_remove(env),
+            Action::CloudEdit => self.open_cloud("image_edit", env),
+            Action::CloudFill => self.open_cloud("image_erase", env),
+            Action::CloudBackground => self.open_cloud("image_background", env),
+            Action::CloudExpand => self.open_cloud("image_expand", env),
+            Action::CloudUpscale => self.open_cloud("image_upscale", env),
+            Action::CloudCreative => self.open_cloud("image_creative", env),
+            Action::CloudVideo => self.open_cloud("video_motion", env),
+            Action::HighlightReel => self.open_cloud(crate::dialogs::cloud_ai::REEL, env),
             Action::AssistedCulling => self.open_cull(),
             Action::FindPeople => self.open_find_people(),
             Action::FindKeywords => self.open_find_keywords(),
@@ -2006,6 +2058,7 @@ impl Library {
                 ui.add(egui::ProgressBar::new(p.done as f32 / p.total as f32).desired_width(160.0));
             }
         }
+        self.cloud_status_ui(ui);
         true
     }
 
