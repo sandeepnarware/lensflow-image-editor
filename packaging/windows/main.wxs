@@ -63,10 +63,15 @@
         <File Id="NoticeFile" Source="$(sys.SOURCEFILEDIR)..\..\NOTICE" Name="NOTICE.txt" KeyPath="yes" />
       </Component>
       <!-- FFmpeg (LGPL-2.1-or-later), beside the exe where the app looks first. -->
+      <!-- One file per component: WiX can only make a component's GUID itself then. -->
       <Component Id="Ffmpeg" Directory="INSTALLFOLDER" Bitness="always64">
         <File Id="FfmpegExe" Source="$(var.BinDir)\ffmpeg.exe" KeyPath="yes" />
-        <File Id="FfmpegReadme" Source="$(sys.SOURCEFILEDIR)..\ffmpeg\FFMPEG-README.txt" Name="FFMPEG-README.txt" />
-        <File Id="FfmpegLicence" Source="$(sys.SOURCEFILEDIR)..\ffmpeg\COPYING.LGPLv2.1" Name="FFMPEG-COPYING.LGPLv2.1.txt" />
+      </Component>
+      <Component Id="FfmpegReadme" Directory="INSTALLFOLDER" Bitness="always64">
+        <File Id="FfmpegReadme" Source="$(sys.SOURCEFILEDIR)..\ffmpeg\FFMPEG-README.txt" Name="FFMPEG-README.txt" KeyPath="yes" />
+      </Component>
+      <Component Id="FfmpegLicence" Directory="INSTALLFOLDER" Bitness="always64">
+        <File Id="FfmpegLicence" Source="$(sys.SOURCEFILEDIR)..\ffmpeg\COPYING.LGPLv2.1" Name="FFMPEG-COPYING.LGPLv2.1.txt" KeyPath="yes" />
       </Component>
     </Feature>
   </Package>

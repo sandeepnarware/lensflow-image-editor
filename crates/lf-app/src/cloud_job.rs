@@ -1377,6 +1377,8 @@ mod tests {
                     job.result_mime = Some("image/png".into());
                 }
             }
+            // Like the server: every answer carries the balance as it is now.
+            job.balance_paise = Some(*self.balance.lock().unwrap());
             Ok(job.clone())
         }
 
